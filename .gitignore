@@ -1,0 +1,8 @@
+*.DAT
+*.bin
+*.img
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
+Thumbs.db
