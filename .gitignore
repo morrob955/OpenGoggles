@@ -1,8 +1,6 @@
-*.DAT
-*.bin
-*.img
 __pycache__/
 *.pyc
+gui_log.txt
 .venv/
 .DS_Store
 Thumbs.db

@@ -1,0 +1,16 @@
+{
+  "name": "OpenGoggles",
+  "text": "#F2F7FF",
+  "data": "#7DD3FC",
+  "accent": "#22D3EE",
+  "ground": "#0B1220",
+  "ground2": "#04060B",
+  "quiet": "#5B6B7F",
+  "border": "#1E3A5F",
+  "line": "#182233",
+  "card": "#101B2D",
+  "warn": "#F59E0B",
+  "bg_alpha": 255,
+  "panel": { "x": 0, "y": 0, "w": 1920, "h": 1080 },
+  "font_scale": 2
+}
