@@ -777,7 +777,34 @@
                          *nl = 0;
                          if (starts_with(line, "set-mode analog")) {
                              /* Parse "set-mode analog band X ch N freq FFFF" */
-@@ -2058,15 +2658,87 @@
+@@ -1988,6 +2588,11 @@
+                             if (nf) {
+                                 u32 rb = 0;
+                                 u32 tres[2] = {0};
++                                /* Same kill class as the digital restore: a re-tune
++                                 * issued while the pk pool is still armed (menu band
++                                 * change mid-stream) lands mid-command.  No-op when
++                                 * the pool is already down. */
++                                pk_reset(fd);
+                                 s2_cmd(fd, CMD_SET_BW, 4u, 0, 0, 0, &rsp, &rb, 4u, 3000);
+                                 s2_cmd(fd, CMD_TUNE_5G, nf, 0, 0, 0, &rsp, tres, sizeof(tres), 3000);
+                                 cur_mode = 1;
+@@ -2008,6 +2613,14 @@
+                             g_demod_inited = 0;
+                             g_video_sticky = 0;
+                             g_video_live = 0;
++                            /* Tear the pk pool down BEFORE the mode-restore control
++                             * write: CMD_RESTORE_DIGITAL into a hook whose ring is
++                             * still armed (or whose presend is still being packed)
++                             * is the mid-command kill class — it wedged the hook on
++                             * ~half of all analog->digital->analog switch cycles.
++                             * pk_pool_stop drains the endpoint quiet first; the
++                             * line-2794 pk_reset then finds it already down. */
++                            pk_reset(fd);
+                             restore_digital_mode(fd);
+                             render_canvas(0u, cur_freq, BAND_NAMES[cur_band], cur_ch, -110, (u32)g_ant_mode, 0u, ++frames, 0);
+                         } else if (starts_with(line, "search ")) {
+@@ -2058,15 +2671,87 @@
                                  write_analog_status(cur_mode && cur_dbm > -80, cur_dbm, frames,
                                                      (u32)((now_us() - t_start) / 1000000ULL));
                              }
@@ -870,7 +897,7 @@
                              g_video_sticky = 0;
                              g_video_live = 0;
                              write_analog_status(cur_mode && cur_dbm > -80, cur_dbm, frames,
-@@ -2108,15 +2780,19 @@
+@@ -2108,15 +2793,19 @@
                                  write_file_atomic(ODJI_DIR "/capture.tmp", cpath, g_iq_buf, rsp.len);
                              }
                          }
@@ -892,7 +919,7 @@
          /* 3. If in ANALOG mode, run the selected route + antenna mode. */
          if (cur_mode == 1) {
              int ok = 0, cvbs_ok = 0;
-@@ -2161,7 +2837,9 @@
+@@ -2161,7 +2850,9 @@
                      }
                  }
                  u32 ant_sel = (g_ant_mask & 0xffu) | ((word & 1u) << 8);
@@ -903,7 +930,7 @@
                             &rsp, g_iq_buf, sizeof(g_iq_buf), 6000) == 0) {
                      cur_dbm = process_i8_frame(g_iq_buf, rsp.len, &hsync, &cvbs_ok);
                      ok = 1;
-@@ -2177,15 +2855,95 @@
+@@ -2177,15 +2868,95 @@
                  }
                  u32 flags = (word & 1u); /* bit8=0 -> post-filter */
                  /* Large contiguous window: 1.5 MB = ~102 ms of phase per request.
@@ -1006,7 +1033,7 @@
                  }
              } else { /* ODJI_ROUTE_RAW: capture only, no live demod */
                  if (s2_cmd(fd, CMD_IQ_CAPTURE, 0x00103100u, 0x000f0000u, g_ant_mask, 0xffffu,
-@@ -2209,27 +2967,44 @@
+@@ -2209,27 +2980,44 @@
  #endif
              if (ok) {
                  g_video_live = cvbs_ok ? 1 : 0;
@@ -1068,7 +1095,7 @@
                  close_sparrow2_bulk10(fd);
                  sleep_ms(250);
                  fd = open_sparrow2_bulk10();
-@@ -2237,10 +3012,12 @@
+@@ -2237,10 +3025,12 @@
              g_last_hsync = hsync;
              g_last_cvbs = (u32)cvbs_ok;
              /* Stall watchdog: a register read every 16 windows (~0.5 s) is cheap and
@@ -1085,7 +1112,7 @@
                  /* One in-daemon attempt before flagging: restore the stock scan,
                   * re-tune and re-read the pointer.  A wedged dump engine usually
                   * survives this, so the flag still matters. */
-@@ -2274,8 +3051,10 @@
+@@ -2274,8 +3064,10 @@
                  write_analog_status(cur_mode && cur_dbm > -80, cur_dbm, frames,
                                      (u32)((now_us() - t_start) / 1000000ULL));
              }
@@ -1098,7 +1125,7 @@
                  u32 aw = 0u, ar = 0u;
                  g_ant_auto_mask = ant_scan(fd, cur_freq, &aw, &ar);
                  g_ant_auto_word = aw;
-@@ -2289,8 +3068,10 @@
+@@ -2289,8 +3081,10 @@
  #endif
              /* Keep the analog video stream moving: the USB transfer and demod
               * already pace the loop, so a long sleep here only lowers the field
@@ -2479,7 +2506,7 @@
 + * so a quarter-turn floor trips on almost every window and line_noise reads 7+ everywhere. Measured
 + * aliased noise on a faded link lands at the wrap (0.5 turn, 2% of samples): a 100-unit (0.39 turn)
 + * floor separates the two. Very bright spots reach it too, but not for long. */
-+#define NOISE_STEP_Q13 20106
++#define NOISE_STEP_Q13 12868
 +static int noise_stretch(const int16_t *x, int n)
 +{
 +    int run = 0, longest = 0;
@@ -2732,7 +2759,7 @@
 +        /* line_noise == 0 never happens on a real FM link (grain trips the stretch detector on
 +         * every line), so the blanking/height trackers would stay cold forever: <= 2 windows is
 +         * still clean, and the +-0.15 clamp below keeps polluted lines out of the averages. */
-+        if (d->hsync_locked && d->line_noise[y] <= 2) {
++        if (d->hsync_locked && d->line_noise[y] == 0) {
 +            if (d->sync_h_n < LEVEL_LINES) d->sync_h_n++;
 +            d->sync_h_long += (line_sync_h - d->sync_h_long) / (float)d->sync_h_n;
 +        }

@@ -39,7 +39,7 @@ the pristine `sdr/` dir; covers `s2_sdr_daemon.c`, `fm_cvbs_demod.c`,
 `fm_cvbs_demod.h`, `analog_routes.h` and `analog_routes.c`, and adds
 `iq_pack.h` and `shim/string.h`). Applying the patch to a pristine OpenDJI
 `sdr/` tree and building with the documented command reproduces the bundled
-binary byte-for-byte (md5 `7179c15105d977838182d32e19d4ef1a`, 231576 B);
+binary byte-for-byte (md5 `4d37feda2b2a75a5bc891f682e421f49`, 231320 B);
 this was verified end-to-end on 2026-12-10.
 The patches: full 16 ms capture window on Goggles 3 (the upstream half-window
 tore every field), a mid-line fix for the analog.cmd queue reader, an ap8
@@ -63,13 +63,18 @@ project, declaring the `memcpy`/`memset` the daemon implements itself).
 Since that note the local series also carries: the pk-route transport fix
 (IQP_F_CACHED plus the double-submit `continue`, lost=0 at ~30 ms chunks); the
 field_calm temporal-mix and torn-line-hold stage (see the tinkerglass note
-below); a recalibrated noise detector for the pk stream's constant frequency
-component (0.25-turn floor -> 0.39 turn, measured on a captured ring); flywheel
-lines held from the previous field instead of decoded noise; a relaxed blanking
-tracker gate; chroma ACC gain cap plus a burst-amplitude saturation ramp for
-weak links; and the canvas gate's sync-recency and RF-level tests so a silent
-drone shows dark static instead of a frozen washed field (with the
-`ODJI_ROUTE_PK` enum and its name strings in `analog_routes.h/.c`).
+below); flywheel lines held from the previous field instead of decoded noise;
+chroma ACC gain cap plus a burst-amplitude saturation ramp for weak links; the
+canvas gate's sync-recency and RF-level tests so a silent drone shows dark
+static instead of a frozen washed field (with the `ODJI_ROUTE_PK` enum and its
+name strings in `analog_routes.h/.c`); and a mode-switch teardown fix that
+stops the pk pool before the digital-restore / re-tune control writes land
+(they wedged the hook on about half of all analog->digital->analog cycles). A
+recalibrated noise detector (0.25-turn floor -> 0.39 turn) was built and
+tested on-device, then reverted: on a live video stream the higher floor
+starved the blanking-reference tracker and the demod never locked H-sync,
+while the upstream threshold decodes; the ring-based diagnosis that motivated
+it turned out to be a replay artifact of a gap-corrupted capture.
 `observer.sh` and
 `pkph_analyze.c` ship alongside as the on-device rig and its replay ground
 truth.
