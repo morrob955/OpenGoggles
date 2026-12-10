@@ -28,6 +28,8 @@ MIT-licensed components bundled here:
 | `analog_bundle/mods/mod_display_hook.so` | OpenDJI display-hook mod |
 | `analog_bundle/mods/mod_input_guard.so` | OpenDJI input-guard mod |
 | `analog_bundle/mods/mod_sdr_view.so` | OpenDJI sdr-view mod, fullscreen analog canvas |
+| `analog_bundle/mods-src/api.h` | OpenDJI `mods/api.h` (odji-mods framework API header; MIT, original work) |
+| `analog_bundle/mods-src/mods/analog-menu/*` | OpenGoggles menu source: `opengoggles.c` + `build.sh` + `mod.json` (MIT, original work; byte-for-byte reproducible build of `mod_opengoggles.so`, see note below) |
 | `app/enable_adb.py` | DUML session-handshake command/seq follows OpenDJI's published findings and tools (`tools/root`, `tools/duml`) |
 
 ### Daemon patch note
@@ -106,10 +108,23 @@ replay harness `pkph_analyze.c` is original to this project.
 The OpenGoggles menu (`analog_bundle/mods/mod_opengoggles.so`) and the
 `analog-menu` mod framework it builds on are derived from OpenDJI's
 `analog-menu` mod; the OpenGoggles redesign, layout, navigation and themes
-are original work. Its source (`opengoggles.c` plus `build.sh`) is not yet
-vendored into this repo - the bundled `.so` was built from the maintainer's
-working tree - so vendoring it (with the MIT grant) is a pre-distribution
-task alongside the calm-stage question above.
+are original work (MIT). Its source is now vendored at
+`analog_bundle/mods-src/`, mirroring the mod-tree layout the build script
+expects: `api.h` (the odji-mods framework API header - MIT, original work
+written for OpenDJI) plus `mods/analog-menu/{opengoggles.c,build.sh,
+mod.json}`. Building `opengoggles.c` with the command documented in
+`build.sh` (NDK r27 clang, `--target=aarch64-linux-android28 -O2 -Wall
+-Wextra -fPIC -fvisibility=hidden -shared`, include path at the `mods-src`
+root) reproduces the bundled `.so` byte-for-byte (md5
+`2417a2a5e93e7954b0067a0d8ce23a3a`, 83488 B); verified end-to-end on
+2026-12-10. Two honest footnotes: the `mod.json` `"so"` field is stale (it
+names `mod_analog_menu.so`; the build emits `mod_opengoggles.so`), and the
+`mods/LICENSE` / `mods/NOTICE` files that `api.h`'s header comment
+references are absent from the source tree. The bundled
+`analog_bundle/themes/*` are byte-identical to the working tree's theme
+directory. With the source vendored and reproducible, the calm-stage
+licensing question above is the only open pre-distribution item for this
+bundle.
 
 ## Original to this project (MIT, this repo)
 
