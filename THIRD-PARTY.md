@@ -22,6 +22,8 @@ MIT-licensed components bundled here:
 | `analog_bundle/die_probe` | OpenDJI `sdr/die-usb/die_probe` |
 | `analog_bundle/s2_usb3_ctl` | OpenDJI `sdr/s2_usb3_ctl` |
 | `analog_bundle/s2_sdr_daemon` | OpenDJI `sdr/s2_sdr_daemon`, patched locally — full diff in `analog_bundle/daemon-src/s2_sdr_daemon.patch` (see note below) |
+| `analog_bundle/observer.sh` | original to this project: on-device watch rig (hook-death recovery + lock captures) |
+| `analog_bundle/daemon-src/pkph_analyze.c` | original to this project: offline replay harness for the vendored demod (`pkphdump` rings); also see the tinkerglass note below |
 | `analog_bundle/mods/libodji_loader.so` | OpenDJI mod loader |
 | `analog_bundle/mods/mod_display_hook.so` | OpenDJI display-hook mod |
 | `analog_bundle/mods/mod_input_guard.so` | OpenDJI input-guard mod |
@@ -33,7 +35,8 @@ MIT-licensed components bundled here:
 `analog_bundle/s2_sdr_daemon` is built from the OpenDJI daemon source with a
 small local patch series; the complete diff ships as
 `analog_bundle/daemon-src/s2_sdr_daemon.patch` (apply with `patch -p1` from
-the pristine `sdr/` dir; covers `s2_sdr_daemon.c` and `fm_cvbs_demod.c`).
+the pristine `sdr/` dir; covers `s2_sdr_daemon.c`, `fm_cvbs_demod.c` and
+`fm_cvbs_demod.h`).
 The patches: full 16 ms capture window on Goggles 3 (the upstream half-window
 tore every field), a mid-line fix for the analog.cmd queue reader, an ap8
 on-die FM-demod command fallback (16 -> 18 -> 15: hook v2 names the demod
@@ -50,11 +53,37 @@ inputs are
 `s2_sdr_daemon.c fm_cvbs_demod.c analog_routes.c` plus their headers, unmodified
 from OpenDJI except for the patch file.
 
+Since that note the local series also carries: the pk-route transport fix
+(IQP_F_CACHED plus the double-submit `continue`, lost=0 at ~30 ms chunks); the
+field_calm temporal-mix and torn-line-hold stage (see the tinkerglass note
+below); a recalibrated noise detector for the pk stream's constant frequency
+component (0.25-turn floor -> 0.39 turn, measured on a captured ring); flywheel
+lines held from the previous field instead of decoded noise; a relaxed blanking
+tracker gate; chroma ACC gain cap plus a burst-amplitude saturation ramp for
+weak links; and the canvas gate's sync-recency and RF-level tests so a silent
+drone shows dark static instead of a frozen washed field. `observer.sh` and
+`pkph_analyze.c` ship alongside as the on-device rig and its replay ground
+truth.
+
 The previous bundled binary carried a separate local "fix30" patch series
 (`set-m7`, `set-window`, `set-workers`, `set-gate`, `set-presend`, `set-sleep`,
 `set-amask`, `set-nosig`, `set-demod` knobs) kept in git history. The patched
 build does not include those knobs, so the menu's gain/nosig rows are inert
 with it; every other menu control maps onto the portable command set.
+
+### tinkerglass-derived stages (AGPL-3.0-or-later)
+
+The `calm()` / `field_calm()` stage in `fm_cvbs_demod.c` (per-pixel temporal
+mix against the previous field, weighted by the local mean inter-field
+difference, plus the torn-line hold) is a port of `mods/analog/view/picture.c`
+from [tinkerglass PR #84](https://github.com/tinkerglass-org/tinkerglass/pull/84),
+which is AGPL-3.0-or-later and SPDX-tagged in source; the in-file comment at
+the stage names the reference and the constants' origin. That code is compiled
+into the bundled daemon binary. This repository is MIT-licensed and carries no
+copyleft grant; the licensing status of those specific functions is an open
+question for the maintainer to resolve (isolate them, relicense the file, or
+drop the stage) before public distribution of the binary. The replay harness
+`pkph_analyze.c` is original to this project.
 
 The OpenGoggles menu (`analog_bundle/mods/mod_opengoggles.so`) and the
 `analog-menu` mod framework it builds on are derived from OpenDJI's
