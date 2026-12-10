@@ -172,6 +172,21 @@ AnalG3N-derived components; this repository's license status for the
 combined bundle is a maintainer decision, the same open-question class as
 the tinkerglass calm/field_calm stage above.
 
+Device adaptation (2026-12-10, deployed and live-verified on this rig):
+upstream's on-device `s2_rf_switch.sh setup` stages the root
+`/vendor/modem_firmware/sparrow2/` image set, but this unit's root set is
+its native firmware build (`ap.img` 265,792 B), while the hook and every
+upstream symbol check (OMC slot `0x898` stock `0000a625`, L1C `0a8009eb`,
+the L1C2 continuous-RX patch) were developed against the `za530_pro`
+profile set shipped in the same directory (`ap.img` 317,344 B — the
+fw-1400 sizes recorded in upstream's findings). Staging the root set fails
+the OMC gate and, with the gate relaxed, the hooked AP enumerates but never
+answers ping. The deployed copy therefore resolves the seven profile
+images (scp, pwr, ipc, dsp, l1c, cp, ap) za530_pro-first with root
+fallback, mirroring `bringup_on.sh`'s `resolve()`; the adapted script and
+the full deploy/rollback procedure ship at `analog_bundle/analg3n-deploy/`,
+and the vendored tree stays byte-faithful to upstream.
+
 Device-firmware note: the AP hook's symbol set carries the historical
 define name `TARGET_G3_1400` (in-source comments record verification on
 01.00.1400), but upstream's supported-hardware table and CHANGELOG put the
