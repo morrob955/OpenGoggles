@@ -32,12 +32,21 @@ MIT-licensed components bundled here:
 
 `analog_bundle/s2_sdr_daemon` is built from the OpenDJI daemon source with a
 small local patch series; the complete diff ships as
-`analog_bundle/daemon-src/s2_sdr_daemon.patch` (apply to pristine
-`sdr/s2_sdr_daemon.c` with `patch`). The patches: full 16 ms capture window
-on Goggles 3 (the upstream half-window tore every field), a mid-line fix for
-the analog.cmd queue reader, an ap8 on-die FM-demod command fallback
-(16 -> 18 -> 15: hook v2 names the demod cmds 16/18, upstream's 15 is
-rejected with an empty response), and loop-failure tracing. Build inputs are
+`analog_bundle/daemon-src/s2_sdr_daemon.patch` (apply with `patch -p1` from
+the pristine `sdr/` dir; covers `s2_sdr_daemon.c` and `fm_cvbs_demod.c`).
+The patches: full 16 ms capture window on Goggles 3 (the upstream half-window
+tore every field), a mid-line fix for the analog.cmd queue reader, an ap8
+on-die FM-demod command fallback (16 -> 18 -> 15: hook v2 names the demod
+cmds 16/18, upstream's 15 is rejected with an empty response), loop-failure
+tracing, and three picture fixes: the FM-CVBS demod no longer resets its line
+staging and H/V-sync state at every capture window (each window re-locked
+from zero and its rows landed at the wrong vertical offset - band tearing);
+the i16 capture path forces its 15.36 MSPS demod rate the way the i8/phase
+paths do (after a route switch from host8 the 15.36 MSPS stream was demodded
+at half rate and the whole field tore); and the color-killer gate is
+tightened (burst SNR K 3.0 -> 4.5, chroma gain cap 8 -> 4) because the old
+cap amplified burst-band noise into rainbow speckle on a shaky link. Build
+inputs are
 `s2_sdr_daemon.c fm_cvbs_demod.c analog_routes.c` plus their headers, unmodified
 from OpenDJI except for the patch file.
 

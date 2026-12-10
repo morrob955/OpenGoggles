@@ -1,8 +1,8 @@
 # Local patch series on top of OpenDJI sdr/s2_sdr_daemon.c (MIT, (c) 2026 LAP87).
-# Base: pristine OpenDJI tree as used for the fix30 bundle; apply with: patch s2_sdr_daemon.c < s2_sdr_daemon.patch
+# Base: pristine OpenDJI tree as used for the fix30 bundle; apply with: patch -p1 < s2_sdr_daemon.patch (from the pristine sdr/ dir; covers s2_sdr_daemon.c and fm_cvbs_demod.c)
 # Build: aarch64 clang -O3 -nostdlib static, sources s2_sdr_daemon.c fm_cvbs_demod.c analog_routes.c
 --- a/s2_sdr_daemon.c	2026-12-09 20:56:11.687906700 -0500
-+++ b/s2_sdr_daemon.c	2026-12-09 21:30:41.117343600 -0500
++++ b/s2_sdr_daemon.c	2026-12-09 22:05:04.282091800 -0500
 @@ -398,9 +398,11 @@
  static u64 g_prof_usb_us;   /* defined early: s2_cmd() accumulates into it */
  #endif
@@ -15,7 +15,17 @@
      struct odji_req req = { ODJI_MAGIC, cmd, a0, a1, a2, a3 };
      if (bulk_xfer(fd, EP_OUT, &req, sizeof(req), 2000) != (s64)sizeof(req)) return -1;
      if (bulk_read_exact(fd, (u8 *)rsp, sizeof(*rsp), tmo) != 0) return -1;
-@@ -602,7 +604,10 @@
+@@ -598,11 +600,20 @@
+ /* Analog route / antenna selection (toggles exposed via analog.cmd, CLI and menu). */
+ static int             g_target_g3 = 0;
+ static odji_route_t    g_route = ODJI_ROUTE_HOST_I16;
++/* host8 window size in bytes.  Retention time is ring_bytes / fill_rate: at
++ * decim 2 the int8 stream fills at ~15.4 MB/s, so a window of this size
++ * reads out (~size/25 MB/s) inside the ring retention and arrives gapless,
++ * unlike the 16-bit routes whose 122.9 MB/s fill laps the ring mid-read.
++ * Tunable via analog.cmd "set-win8 <hex|dec>" for window-size sweeps. */
++static u32              g_win8_bytes = 0x00080000u;
+ /* G3's pair captures are safer at half the N3 snapshot size: the 1.9 MiB
   * 2-lane frame is ~12.5 ms and can lap the DMA ring before USB drains it. */
  static u32 analog_iq_bytes(void)
  {
@@ -27,7 +37,33 @@
  }
  static odji_ant_mode_t g_ant_mode = ODJI_ANT_AUTO;
  static u32             g_ant_mask = 0x0cu;   /* effective hardware mask */
-@@ -1964,10 +1969,16 @@
+@@ -1503,7 +1514,11 @@
+     /* Run real-time FM-CVBS demodulator on single-antenna un-duplicated 15.36 MSPS stream */
+     int cvbs_ok = 0;
+     if (npairs <= 245760u && rms_x10 >= 800u) {
+-        if (!g_demod_inited) demod_init(15360000u);
++        /* Force the i16 rate like the i8/phase paths do: after a route switch
++         * (e.g. host8 left the demod at 7.68 MSPS) a bare !g_demod_inited
++         * check would demod the 15.36 MSPS stream at half rate and the whole
++         * field would tear. */
++        if (!g_demod_inited || g_demod_rate != 15360000u) demod_init(15360000u);
+         if (combine && pair_capture) {
+             int32_t dot = 0;
+             int sign = odji_combine_sign((const int16_t *)raw,
+@@ -1542,7 +1557,11 @@
+             }
+         }
+         u32 h_before = g_demod.hsync_count;
+-        fm_cvbs_reset_line(&g_demod);
++        /* No per-window reset: the demod state (staged rows, H-sync tracker,
++         * line length) has to carry across capture windows, or every window
++         * re-locks from zero and its rows land at the wrong vertical offset
++         * (band tearing).  fm_cvbs_reset_line() is deliberately not called on
++         * the live capture path anymore. */
+         fm_cvbs_process_i16(&g_demod, g_demod_iq, npairs);
+         u32 h_gain = g_demod.hsync_count - h_before;
+         if (h_gain >= 20u || (g_demod.hsync_locked && g_demod.hsync_count >= 50u)) {
+@@ -1964,10 +1983,16 @@
                      cbuf[cn] = 0;
                      if ((size_t)cn < cmd_pos) cmd_pos = 0u; /* truncated */
                      char *line = cbuf + cmd_pos;
@@ -44,7 +80,17 @@
                          *nl = 0;
                          if (starts_with(line, "set-mode analog")) {
                              /* Parse "set-mode analog band X ch N freq FFFF" */
-@@ -2108,11 +2119,10 @@
+@@ -2058,6 +2083,9 @@
+                                 write_analog_status(cur_mode && cur_dbm > -80, cur_dbm, frames,
+                                                     (u32)((now_us() - t_start) / 1000000ULL));
+                             }
++                        } else if (starts_with(line, "set-win8 ")) {
++                            u32 w = (u32)parse_dec(line + 10);
++                            if (w >= 0x4000u && w <= sizeof(g_iq_buf)) g_win8_bytes = w;
+                         } else if (starts_with(line, "set-standard ")) {
+                             /* Menu STANDARD row: 0 AUTO, 1 NTSC, 2 PAL. */
+                             u32 v = (u32)parse_dec(line + 13);
+@@ -2108,11 +2136,10 @@
                                  write_file_atomic(ODJI_DIR "/capture.tmp", cpath, g_iq_buf, rsp.len);
                              }
                          }
@@ -57,7 +103,18 @@
                  }
              }
          }
-@@ -2177,15 +2187,44 @@
+@@ -2161,7 +2188,9 @@
+                     }
+                 }
+                 u32 ant_sel = (g_ant_mask & 0xffu) | ((word & 1u) << 8);
+-                if (s2_cmd(fd, CMD_IQ_STREAM_I8, ant_sel, 2u, analog_iq_bytes(), 0u,
++                u32 w8 = g_win8_bytes;
++                if (w8 < 0x4000u || w8 > sizeof(g_iq_buf)) w8 = 0x00080000u;
++                if (s2_cmd(fd, CMD_IQ_STREAM_I8, ant_sel, 2u, w8, 0u,
+                            &rsp, g_iq_buf, sizeof(g_iq_buf), 6000) == 0) {
+                     cur_dbm = process_i8_frame(g_iq_buf, rsp.len, &hsync, &cvbs_ok);
+                     ok = 1;
+@@ -2177,15 +2206,44 @@
                  }
                  u32 flags = (word & 1u); /* bit8=0 -> post-filter */
                  /* Large contiguous window: 1.5 MB = ~102 ms of phase per request.
@@ -109,7 +166,7 @@
                  }
              } else { /* ODJI_ROUTE_RAW: capture only, no live demod */
                  if (s2_cmd(fd, CMD_IQ_CAPTURE, 0x00103100u, 0x000f0000u, g_ant_mask, 0xffffu,
-@@ -2230,6 +2269,10 @@
+@@ -2230,6 +2288,10 @@
                  }
              } else {
                  /* Reopen USB handle cleanly if Sparrow2 re-enumerated */
@@ -120,3 +177,20 @@
                  close_sparrow2_bulk10(fd);
                  sleep_ms(250);
                  fd = open_sparrow2_bulk10();
+--- a/fm_cvbs_demod.c	2026-12-09 20:56:11.686876000 -0500
++++ b/fm_cvbs_demod.c	2026-12-09 22:06:58.940844500 -0500
+@@ -215,10 +215,12 @@
+  * burst well below the nominal 40 IRE level, so the gate is relative, not fixed. */
+ #define CK_MIN_AMP2    0.0012f   /* absolute floor, amp^2 (100 IRE = 1.0) */
+ #define CK_MAX_AMP2    0.16f     /* reject broadband back-porch FM spikes */
+-#define CK_SNR_K       3.0f      /* burst power must exceed K x the correlated noise power */
++#define CK_SNR_K       4.5f      /* burst power must exceed K x the correlated noise power */
+ #define CK_HYST        0.35f     /* easier to stay locked than to lock */
+ #define CK_GAIN_MIN    1.0f
+-#define CK_GAIN_MAX    8.0f      /* restores saturation when the chain attenuates burst */
++#define CK_GAIN_MAX    4.0f      /* restores saturation when the chain attenuates
++                                    burst; above ~4x the chroma LPF passes burst-band
++                                    noise and paints rainbow speckle on a shaky link */
+ #define CK_HOLD        4         /* good lines kept as grace after a bad one */
+ #define BURST_NOM_AMP  0.143f    /* 40 IRE burst amplitude, normalised */
+ 

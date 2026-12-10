@@ -36,6 +36,29 @@ PIDF=$ODJI/bringup-on.pid
 
 log() { echo "[$(date +%H:%M:%S)] $*" >> "$LOG"; }
 
+# Kill any SDR daemon by argv-name pattern.  comm truncates at 15 chars, so
+# pkill -x s2_sdr_daemon misses daemons started under a longer name
+# (e.g. s2_sdr_daemon_dbg -> comm "s2_sdr_daemon_d") and they keep the USB
+# bulk interface claimed through bring-up.
+kill_sdr() {
+  # /proc comm glob: comm truncates at 15 chars and the device shell has no awk.
+  for p in /proc/[0-9]*; do
+    c=$(cat "$p/comm" 2>/dev/null)
+    case "$c" in s2_sdr_daemon*|s2_sd_probe*) kill "${p#/proc/}" 2>/dev/null ;; esac
+  done
+  i=0
+  while [ $i -lt 50 ]; do
+    alive=0
+    for p in /proc/[0-9]*; do
+      c=$(cat "$p/comm" 2>/dev/null)
+      case "$c" in s2_sdr_daemon*|s2_sd_probe*) alive=1 ;; esac
+    done
+    [ "$alive" -eq 0 ] && break
+    sleep 0.1
+    i=$((i+1))
+  done
+}
+
 CATPID=""
 OFF=0
 RESP=""
@@ -76,9 +99,7 @@ log "=== bring-up start (boot $(getprop persist.sys.boot_index), build $(getprop
 # it re-claims the USB interface, so s2_usb3_ctl ping dies with
 # CLAIMINTERFACE(10); and its own startup ping-check makes it exit outright
 # on a transitional USB error. Phase 9 restarts it. (Verified 2026-12-08.)
-pkill -x s2_sdr_daemon 2>/dev/null
-i=0
-while pidof s2_sdr_daemon >/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+kill_sdr
 setprop dji.sdrs_agent_service 0
 i=0
 svc=""
@@ -282,9 +303,7 @@ log "POST ping OK: $(tr '\n' ' ' < "$ODJI/ping_post.txt")"
 
 # ---------- phase 9: daemon restart + tune (mirrors go_analog.sh 4+6) ----------
 if [ -x "$DAEMON" ]; then
-  pkill -x s2_sdr_daemon 2>/dev/null
-  i=0
-  while pidof s2_sdr_daemon >/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+  kill_sdr
   mkdir -p "$ODJI"
   if [ -s "$ODJI/analog.cmd" ]; then
     mv "$ODJI/analog.cmd" "$ODJI/analog.cmd.$(date +%Y%m%d-%H%M%S)"
