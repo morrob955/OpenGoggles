@@ -35,8 +35,12 @@ MIT-licensed components bundled here:
 `analog_bundle/s2_sdr_daemon` is built from the OpenDJI daemon source with a
 small local patch series; the complete diff ships as
 `analog_bundle/daemon-src/s2_sdr_daemon.patch` (apply with `patch -p1` from
-the pristine `sdr/` dir; covers `s2_sdr_daemon.c`, `fm_cvbs_demod.c` and
-`fm_cvbs_demod.h`).
+the pristine `sdr/` dir; covers `s2_sdr_daemon.c`, `fm_cvbs_demod.c`,
+`fm_cvbs_demod.h`, `analog_routes.h` and `analog_routes.c`, and adds
+`iq_pack.h` and `shim/string.h`). Applying the patch to a pristine OpenDJI
+`sdr/` tree and building with the documented command reproduces the bundled
+binary byte-for-byte (md5 `7179c15105d977838182d32e19d4ef1a`, 231576 B);
+this was verified end-to-end on 2026-12-10.
 The patches: full 16 ms capture window on Goggles 3 (the upstream half-window
 tore every field), a mid-line fix for the analog.cmd queue reader, an ap8
 on-die FM-demod command fallback (16 -> 18 -> 15: hook v2 names the demod
@@ -49,9 +53,12 @@ paths do (after a route switch from host8 the 15.36 MSPS stream was demodded
 at half rate and the whole field tore); and the color-killer gate is
 tightened (burst SNR K 3.0 -> 4.5, chroma gain cap 8 -> 4) because the old
 cap amplified burst-band noise into rainbow speckle on a shaky link. Build
-inputs are
-`s2_sdr_daemon.c fm_cvbs_demod.c analog_routes.c` plus their headers, unmodified
-from OpenDJI except for the patch file.
+inputs are `s2_sdr_daemon.c fm_cvbs_demod.c analog_routes.c` plus their
+headers; everything OpenDJI-derived is unmodified except through the patch
+file. The patch adds two files the pristine tree lacks: `iq_pack.h` (the
+1 B/sample phase-transport header the pk route needs — see the provenance
+note below) and `shim/string.h` (a freestanding build shim, original to this
+project, declaring the `memcpy`/`memset` the daemon implements itself).
 
 Since that note the local series also carries: the pk-route transport fix
 (IQP_F_CACHED plus the double-submit `continue`, lost=0 at ~30 ms chunks); the
@@ -61,7 +68,9 @@ component (0.25-turn floor -> 0.39 turn, measured on a captured ring); flywheel
 lines held from the previous field instead of decoded noise; a relaxed blanking
 tracker gate; chroma ACC gain cap plus a burst-amplitude saturation ramp for
 weak links; and the canvas gate's sync-recency and RF-level tests so a silent
-drone shows dark static instead of a frozen washed field. `observer.sh` and
+drone shows dark static instead of a frozen washed field (with the
+`ODJI_ROUTE_PK` enum and its name strings in `analog_routes.h/.c`).
+`observer.sh` and
 `pkph_analyze.c` ship alongside as the on-device rig and its replay ground
 truth.
 
@@ -82,8 +91,12 @@ the stage names the reference and the constants' origin. That code is compiled
 into the bundled daemon binary. This repository is MIT-licensed and carries no
 copyleft grant; the licensing status of those specific functions is an open
 question for the maintainer to resolve (isolate them, relicense the file, or
-drop the stage) before public distribution of the binary. The replay harness
-`pkph_analyze.c` is original to this project.
+drop the stage) before public distribution of the binary. The same PR's tree
+also supplied `iq_pack.h` (byte-identical to its `mods/analog/view/iq_pack.h`),
+but that file carries its own SPDX MIT banner (c) 2026 LAP87 and contributors
+(OpenDJI `sdr/`), so it ships under the MIT components table above; the AGPL
+question in this section concerns only the calm/field_calm functions. The
+replay harness `pkph_analyze.c` is original to this project.
 
 The OpenGoggles menu (`analog_bundle/mods/mod_opengoggles.so`) and the
 `analog-menu` mod framework it builds on are derived from OpenDJI's
