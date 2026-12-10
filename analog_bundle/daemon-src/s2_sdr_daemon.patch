@@ -1,0 +1,122 @@
+# Local patch series on top of OpenDJI sdr/s2_sdr_daemon.c (MIT, (c) 2026 LAP87).
+# Base: pristine OpenDJI tree as used for the fix30 bundle; apply with: patch s2_sdr_daemon.c < s2_sdr_daemon.patch
+# Build: aarch64 clang -O3 -nostdlib static, sources s2_sdr_daemon.c fm_cvbs_demod.c analog_routes.c
+--- a/s2_sdr_daemon.c	2026-12-09 20:56:11.687906700 -0500
++++ b/s2_sdr_daemon.c	2026-12-09 21:30:41.117343600 -0500
+@@ -398,9 +398,11 @@
+ static u64 g_prof_usb_us;   /* defined early: s2_cmd() accumulates into it */
+ #endif
+ 
++static u32 g_last_cmd;
+ static int s2_cmd_impl(int fd, u32 cmd, u32 a0, u32 a1, u32 a2, u32 a3,
+                        struct odji_rsp *rsp, void *payload, u32 max_len, u32 tmo)
+ {
++    g_last_cmd = cmd;
+     struct odji_req req = { ODJI_MAGIC, cmd, a0, a1, a2, a3 };
+     if (bulk_xfer(fd, EP_OUT, &req, sizeof(req), 2000) != (s64)sizeof(req)) return -1;
+     if (bulk_read_exact(fd, (u8 *)rsp, sizeof(*rsp), tmo) != 0) return -1;
+@@ -602,7 +604,10 @@
+  * 2-lane frame is ~12.5 ms and can lap the DMA ring before USB drains it. */
+ static u32 analog_iq_bytes(void)
+ {
+-    return g_target_g3 ? 0x000f0000u : ANALOG_IQ_BYTES;
++    /* Full buffer: a 16 ms window is shorter than one NTSC field (16.68 ms),
++     * so every field arrived incomplete and vertical assembly tore.  The full
++     * buffer carries 2-4 fields per window on the streaming routes. */
++    return ANALOG_IQ_BYTES;
+ }
+ static odji_ant_mode_t g_ant_mode = ODJI_ANT_AUTO;
+ static u32             g_ant_mask = 0x0cu;   /* effective hardware mask */
+@@ -1964,10 +1969,16 @@
+                     cbuf[cn] = 0;
+                     if ((size_t)cn < cmd_pos) cmd_pos = 0u; /* truncated */
+                     char *line = cbuf + cmd_pos;
++                    int incomplete = 0;
+                     while (*line) {
+                         char *nl = line;
+                         while (*nl && *nl != '\n' && *nl != '\r') nl++;
+                         char saved = *nl;
++                        /* The read can end mid-line (append bigger than one read
++                         * window).  Parsing that partial line and advancing cmd_pos
++                         * past it would lose its tail forever; leave cmd_pos here so
++                         * the completed line is parsed on the next pass. */
++                        if (!saved) { incomplete = 1; break; }
+                         *nl = 0;
+                         if (starts_with(line, "set-mode analog")) {
+                             /* Parse "set-mode analog band X ch N freq FFFF" */
+@@ -2108,11 +2119,10 @@
+                                 write_file_atomic(ODJI_DIR "/capture.tmp", cpath, g_iq_buf, rsp.len);
+                             }
+                         }
+-                        if (!saved) break;
+                         line = nl + 1;
+                         while (*line == '\n' || *line == '\r') line++;
+                     }
+-                    cmd_pos = (size_t)cn;
++                    if (!incomplete) cmd_pos = (size_t)cn;
+                 }
+             }
+         }
+@@ -2177,15 +2187,44 @@
+                 }
+                 u32 flags = (word & 1u); /* bit8=0 -> post-filter */
+                 /* Large contiguous window: 1.5 MB = ~102 ms of phase per request.
+-                 * The AP ring buffers ~122 ms and the bulk read outruns the
+-                 * producer, so the demod state sees near-continuous signal; its
+-                 * flywheel bridges the short processing gap and the lock holds
+-                 * (small 256 KB windows left ~150 ms dead time per 8 ms of RF,
+-                 * which flapped the video/scope canvas every other redraw). */
+-                if (s2_cmd(fd, CMD_IQ_DEMOD_S8, 0x00180000u, g_ant_mask, 4u, flags,
+-                           &rsp, g_iq_buf, sizeof(g_iq_buf), 4000) == 0) {
++                 * The AP ring buffers ~128 ms and the bulk read outruns the
++                 * producer only on the RAW route; the on-die FM demod emits S8
++                 * at ~15.4 MB/s, under the ~25 MB/s USB readout, so this window
++                 * arrives gapless and the flywheel bridges the processing gap.
++                 *
++                 * Hook version drift: upstream names the on-die FM demod as
++                 * cmd 15 (CMD_IQ_DEMOD_S8), but the bundled hook v2 strings
++                 * show cmd 16 (CMD_FM_DEMOD) and cmd 18 (CMD_FM_DEMOD_FAST)
++                 * instead, and hook v2 answers cmd 15 with an empty rsp.
++                 * Try 16, then 18, then 15; remember the winner and log the
++                 * first result once so the probe is self-documenting. */
++                static u32 ap8_cmd_won = 0;
++                static int ap8_win_logged, ap8_fail_logged;
++                const u32 tries[3] = { 16u, 18u, CMD_IQ_DEMOD_S8 };
++                for (int t = 0; t < 3; t++) {
++                    u32 c = ap8_cmd_won ? ap8_cmd_won : tries[t];
++                    if (s2_cmd(fd, c, 0x00180000u, g_ant_mask, 4u, flags,
++                               &rsp, g_iq_buf, sizeof(g_iq_buf), 4000) != 0) continue;
++                    if (rsp.len < 512u) continue; /* hook rejected the cmd */
++                    if (!ap8_win_logged) {
++                        ap8_win_logged = 1;
++                        char lb[48]; char *lp = lb;
++                        lp = buf_str(lp, "AP8CMD demod winner cmd=");
++                        lp = buf_u64(lp, (u64)c);
++                        lp = buf_str(lp, "\n");
++                        err_str(lb);
++                    }
+                     cur_dbm = process_phase_frame(g_iq_buf, rsp.len, &hsync, &cvbs_ok);
+                     ok = 1;
++                    break;
++                }
++                if (!ok && !ap8_fail_logged) {
++                    ap8_fail_logged = 1;
++                    char lb[64]; char *lp = lb;
++                    lp = buf_str(lp, "AP8CMD all demod cmds failed (16/18/15) last=");
++                    lp = buf_u64(lp, (u64)g_last_cmd);
++                    lp = buf_str(lp, "\n");
++                    err_str(lb);
+                 }
+             } else { /* ODJI_ROUTE_RAW: capture only, no live demod */
+                 if (s2_cmd(fd, CMD_IQ_CAPTURE, 0x00103100u, 0x000f0000u, g_ant_mask, 0xffffu,
+@@ -2230,6 +2269,10 @@
+                 }
+             } else {
+                 /* Reopen USB handle cleanly if Sparrow2 re-enumerated */
++                { char lbuf[48]; char *lp = lbuf;
++                  lp = buf_str(lp, "LOOPFAIL route="); lp = buf_u64(lp, (u64)g_route);
++                  lp = buf_str(lp, " cmd="); lp = buf_u64(lp, (u64)g_last_cmd);
++                  lp = buf_str(lp, "\n"); err_str(lbuf); }
+                 close_sparrow2_bulk10(fd);
+                 sleep_ms(250);
+                 fd = open_sparrow2_bulk10();

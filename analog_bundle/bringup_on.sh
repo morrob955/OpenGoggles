@@ -290,21 +290,43 @@ if [ -x "$DAEMON" ]; then
     mv "$ODJI/analog.cmd" "$ODJI/analog.cmd.$(date +%Y%m%d-%H%M%S)"
   fi
   touch "$ODJI/analog.cmd"
-  setsid "$DAEMON" --daemon > "$ODJI/sdr-daemon.log" 2>&1 < /dev/null &
+  # --target g3: preflight above gates to e3t_zv902 (Goggles 3), whose RXDFE
+  # has four chains; without it the daemon runs the N3 two-chain map and the
+  # menu's RX0/RX1 rows silently degrade to AUTO.
+  setsid "$DAEMON" --daemon --target g3 > "$ODJI/sdr-daemon.log" 2>&1 < /dev/null &
   sleep 3
+  # Tune from the menu's saved conf so a power cycle keeps the user's
+  # channel/standard/antenna/route; fall back to the stock default if the
+  # conf is absent or malformed. Only the portable command set is sent
+  # (set-antenna, set-route, set-mode, set-standard — all accept the
+  # menu's bare numeric enums and names alike); the fix30-only knobs
+  # (set-m7/set-window/set-workers/set-gate/set-presend/set-sleep/
+  # set-amask/set-nosig/set-demod) are gone because the bundled daemon
+  # now carries the 16 ms capture window and the ap8 cmd 16/18/15
+  # fallback in-tree. Order matters: pin antenna+route first so the
+  # set-mode tune does not run an AUTO antenna scan, then standard
+  # before the first capture locks the demod.
+  CONF=$ODJI/analog.conf
+  SBAND=$(grep '^band=' "$CONF" 2>/dev/null | cut -d= -f2)
+  SCH=$(grep '^channel=' "$CONF" 2>/dev/null | cut -d= -f2)
+  SFREQ=$(grep '^freq_mhz=' "$CONF" 2>/dev/null | cut -d= -f2)
+  SSTD=$(grep '^standard=' "$CONF" 2>/dev/null | cut -d= -f2)
+  SANT=$(grep '^antenna=' "$CONF" 2>/dev/null | cut -d= -f2)
+  SROUTE=$(grep '^route=' "$CONF" 2>/dev/null | cut -d= -f2)
+  case "$SBAND" in [A-Z]) ;; *) SBAND="D" ;; esac
+  case "$SCH" in ''|*[!0-9]*) SCH="7" ;; esac
+  case "$SFREQ" in ''|*[!0-9]*) SFREQ="5584" ;; esac
+  case "$SSTD" in ''|*[!0-9]*) SSTD="" ;; esac
+  case "$SANT" in ''|*[!0-9]*) SANT="1" ;; esac    # 1 = ANT2 (0x04)
+  case "$SROUTE" in ''|*[!0-9]*) SROUTE="2" ;; esac # 2 = AP8 (on-die FM demod)
   {
-    printf 'set-amask 0x04\n'
-    printf 'set-mode analog band D ch 7 freq 5584\n'
-    printf 'set-nosig 1\n'
+    printf 'set-antenna %s\n' "$SANT"
+    printf 'set-route %s\n' "$SROUTE"
+    printf 'set-mode analog band %s ch %s freq %s\n' "$SBAND" "$SCH" "$SFREQ"
+    [ -n "$SSTD" ] && printf 'set-standard %s\n' "$SSTD"
   } >> "$ODJI/analog.cmd"
   sleep 3
-  echo 'set-demod radio' >> "$ODJI/analog.cmd"; sleep 1
-  for c in "set-presend 1" "set-sleep 0" "set-window 30" "set-workers 2" "set-gate 0"; do
-    echo "$c" >> "$ODJI/analog.cmd"
-    sleep 1
-  done
-  echo 'set-amask 0x04' >> "$ODJI/analog.cmd"
-  log "daemon restarted + tuned (ANT2 D7 5584)"
+  log "daemon restarted + tuned (ant=$SANT route=$SROUTE $SBAND$SCH $SFREQ std=${SSTD:-auto})"
 else
   log "warn: $DAEMON missing; hook is up but no daemon/tune (PC go_analog.sh for full stack)"
 fi

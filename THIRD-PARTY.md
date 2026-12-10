@@ -21,12 +21,31 @@ MIT-licensed components bundled here:
 |---|---|
 | `analog_bundle/die_probe` | OpenDJI `sdr/die-usb/die_probe` |
 | `analog_bundle/s2_usb3_ctl` | OpenDJI `sdr/s2_usb3_ctl` |
-| `analog_bundle/s2_sdr_daemon` | OpenDJI `sdr/s2_sdr_daemon`, patched locally (fix30: set-nosig etc.) |
+| `analog_bundle/s2_sdr_daemon` | OpenDJI `sdr/s2_sdr_daemon`, patched locally — full diff in `analog_bundle/daemon-src/s2_sdr_daemon.patch` (see note below) |
 | `analog_bundle/mods/libodji_loader.so` | OpenDJI mod loader |
 | `analog_bundle/mods/mod_display_hook.so` | OpenDJI display-hook mod |
 | `analog_bundle/mods/mod_input_guard.so` | OpenDJI input-guard mod |
 | `analog_bundle/mods/mod_sdr_view.so` | OpenDJI sdr-view mod, fullscreen analog canvas |
 | `app/enable_adb.py` | DUML session-handshake command/seq follows OpenDJI's published findings and tools (`tools/root`, `tools/duml`) |
+
+### Daemon patch note
+
+`analog_bundle/s2_sdr_daemon` is built from the OpenDJI daemon source with a
+small local patch series; the complete diff ships as
+`analog_bundle/daemon-src/s2_sdr_daemon.patch` (apply to pristine
+`sdr/s2_sdr_daemon.c` with `patch`). The patches: full 16 ms capture window
+on Goggles 3 (the upstream half-window tore every field), a mid-line fix for
+the analog.cmd queue reader, an ap8 on-die FM-demod command fallback
+(16 -> 18 -> 15: hook v2 names the demod cmds 16/18, upstream's 15 is
+rejected with an empty response), and loop-failure tracing. Build inputs are
+`s2_sdr_daemon.c fm_cvbs_demod.c analog_routes.c` plus their headers, unmodified
+from OpenDJI except for the patch file.
+
+The previous bundled binary carried a separate local "fix30" patch series
+(`set-m7`, `set-window`, `set-workers`, `set-gate`, `set-presend`, `set-sleep`,
+`set-amask`, `set-nosig`, `set-demod` knobs) kept in git history. The patched
+build does not include those knobs, so the menu's gain/nosig rows are inert
+with it; every other menu control maps onto the portable command set.
 
 The OpenGoggles menu (`analog_bundle/mods/mod_opengoggles.so`) and the
 `analog-menu` mod framework it builds on are derived from OpenDJI's
