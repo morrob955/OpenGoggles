@@ -106,7 +106,10 @@ replay harness `pkph_analyze.c` is original to this project.
 The OpenGoggles menu (`analog_bundle/mods/mod_opengoggles.so`) and the
 `analog-menu` mod framework it builds on are derived from OpenDJI's
 `analog-menu` mod; the OpenGoggles redesign, layout, navigation and themes
-are original work in this repo.
+are original work. Its source (`opengoggles.c` plus `build.sh`) is not yet
+vendored into this repo - the bundled `.so` was built from the maintainer's
+working tree - so vendoring it (with the MIT grant) is a pre-distribution
+task alongside the calm-stage question above.
 
 ## Original to this project (MIT, this repo)
 
