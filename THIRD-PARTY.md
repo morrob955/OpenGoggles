@@ -42,7 +42,11 @@ the pristine `sdr/` dir; covers `s2_sdr_daemon.c`, `fm_cvbs_demod.c`,
 `iq_pack.h` and `shim/string.h`). Applying the patch to a pristine OpenDJI
 `sdr/` tree and building with the documented command reproduces the bundled
 binary byte-for-byte (md5 `4d37feda2b2a75a5bc891f682e421f49`, 231320 B);
-this was verified end-to-end on 2026-12-10.
+this was verified end-to-end on 2026-12-10. The base is pinned: the series
+applies cleanly (`git apply --check -p1 --directory=sdr` in a detached
+worktree) to OpenDJI main @ `d796a45` (2026-12-10) and does NOT apply to
+`9151bf2` or any earlier commit (their `s2_sdr_daemon.c` /
+`fm_cvbs_demod.c` context diverges at `:32` / `:2237` / `:1`).
 The patches: full 16 ms capture window on Goggles 3 (the upstream half-window
 tore every field), a mid-line fix for the analog.cmd queue reader, an ap8
 on-die FM-demod command fallback (16 -> 18 -> 15: hook v2 names the demod
@@ -80,6 +84,19 @@ it turned out to be a replay artifact of a gap-corrupted capture.
 `observer.sh` and
 `pkph_analyze.c` ship alongside as the on-device rig and its replay ground
 truth.
+
+Upstream was re-reviewed on 2026-12-10 at `d796a45` (the two Dec 9 commits
+`9151bf2` and `61f3ecc`): read-only clone, no code adopted from it. Their
+rewritten `fm_cvbs_demod.c` geometry was A/B-tested offline against this
+project's pkph rings and found incompatible with the 1 B/sample PHASE8
+transport (it fails to lock H-sync: 0 and 59 syncs per 12 fields vs ~400 per
+field for the vendored lineage), so it is not a picture fix for this bundle.
+The transport-side fixes in `61f3ecc` (truthful capture length, `CMD_SET_BW`
+re-apply after recovery, 1.5 MB contiguous AP8 phase windows) and the
+envelope-holder span design in `9151bf2` are recorded as future candidates
+only. The same session's offline gray-wash analysis ruled out the demod span
+as the wash cause under the current hook state: the wash-era rings predate
+the recovery reflashes and post-reflash captures render with blacks.
 
 The previous bundled binary carried a separate local "fix30" patch series
 (`set-m7`, `set-window`, `set-workers`, `set-gate`, `set-presend`, `set-sleep`,
