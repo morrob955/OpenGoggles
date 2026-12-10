@@ -143,6 +143,45 @@ directory. With the source vendored and reproducible, the calm-stage
 licensing question above is the only open pre-distribution item for this
 bundle.
 
+## AnalG3N — GPL-3.0-or-later fork of LAP87/OpenDJI
+
+Source: https://codeberg.org/yi5/AnalG3N (mirrored at
+github.com/0x796935/AnalG3N), v9.1 series, vendored read-only on 2026-12-10
+at commit `2365b05` into `analog_bundle/analg3n-src/` (sdr/, mods/,
+installer/, tools/, findings/). An independent GPL-3.0-or-later fork of
+LAP87/OpenDJI: the odji-mods loader architecture and the Sparrow2 die
+research belong to LAP87 (MIT table above); AnalG3N's own changes are
+GPL-3.0-or-later (`LICENSE`), unmodified OpenDJI-derived pieces carry
+`LICENSE.MIT` (MIT, (c) 2026 LAP87), and `mods/NOTICE` attributes the
+loader *pattern* to natartos/toolya (AGPL-3.0) with no code copied.
+
+Adoption scope (user direction, 2026-12-10): AnalG3N's analog load/select
+flow replaces this project's on-device bringup and menu surface — their
+`sdr/odji_analog_start.sh` launcher, `sdr/analog_ctl.sh`, daemon, hook and
+mod set — instead of our `bringup_on.sh` + vendored `analog-menu` mod. The
+vendored tree is build input only; every bundled binary is built locally
+from it with the documented commands (NDK r27 clang for the aarch64 engine
+and mods; Arm GNU Toolchain 14.2 `arm-none-eabi` for the Cortex-M7 hook,
+entry symbol verified at 0x00051000). Prebuilt untrusted blobs are NOT
+vendored (`installer/payload/b.so` excluded; `odji_boot.c` builds from
+source); upstream offensive root tooling under `tools/duml/` is vendored
+for own-device use only and `exp_blackbox_rce.py` was excluded.
+
+Distributing the combined work inherits GPL-3.0-or-later for the
+AnalG3N-derived components; this repository's license status for the
+combined bundle is a maintainer decision, the same open-question class as
+the tinkerglass calm/field_calm stage above.
+
+Device-firmware note: the AP hook's symbol set carries the historical
+define name `TARGET_G3_1400` (in-source comments record verification on
+01.00.1400), but upstream's supported-hardware table and CHANGELOG put the
+verified G3 firmware at 01.00.1600, matching this rig (fw internal 38460 =
+the 01.00.1600 class); the maintainer confirmed 1600 to the user on
+2026-12-10. Hook injection on this firmware is therefore a documented
+operation; rollback remains this project's own `analog_bundle/s2_ap_hook.bin`
++ `bringup_on.sh`, and AnalG3N's `s2_rf_switch.sh revert` hardware-resets
+the modem RAM as a second recovery path.
+
 ## Original to this project (MIT, this repo)
 
 - `app/goggles_gui.py`, `app/analog_feature.py`, `app/persist.sh`
