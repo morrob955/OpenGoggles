@@ -160,7 +160,27 @@ ODJI_STATE_DIR="$STATE_DIR" \
 UI_PID=$!
 log "launched modded dji_glasses pid=$UI_PID"
 
-# 8. Self-healing black-screen watchdog:
+# 8. Auto-launch Analog FPV when the pilot last flew analog and chose REMEMBER.
+#    Gate: analog.conf mode=1 (last mode was analog) AND startup=1 (REMEMBER;
+#    0/missing = ALWAYS DIGITAL, boot stays stock). The daemon reloads the saved
+#    band/channel from analog.conf, verifies carrier, and raceband-auto-locks +
+#    persists if the saved channel came up empty — so a reboot resumes the
+#    pilot's channel instead of re-searching. Fire-and-forget: the outcome lands
+#    in sdr-daemon.log; RF bringup happens inside the daemon (ensure_analog_rf).
+(
+    sleep 2
+    [ -f "$STATE_DIR/DISABLED" ] && exit 0
+    MODE_VAL="$(grep '^mode=' "$STATE_DIR/analog.conf" 2>/dev/null | head -n 1 | cut -d= -f2 | tr -d '\r')"
+    STARTUP_VAL="$(grep '^startup=' "$STATE_DIR/analog.conf" 2>/dev/null | head -n 1 | cut -d= -f2 | tr -d '\r')"
+    if [ "$MODE_VAL" = "1" ] && [ "$STARTUP_VAL" = "1" ]; then
+        log "auto-launch: analog remembered (mode=1 startup=1) -> set-mode analog queued"
+        echo "set-mode analog" >> "$STATE_DIR/analog.cmd" 2>/dev/null || true
+    else
+        log "auto-launch: skipped (mode='$MODE_VAL' startup='$STARTUP_VAL')"
+    fi
+) &
+
+# 9. Self-healing black-screen watchdog:
 #    If modded dji_glasses ever exits unexpectedly, immediately restore stock DJI UI!
 wait "$UI_PID"
 RC=$?

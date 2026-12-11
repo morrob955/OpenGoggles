@@ -178,6 +178,7 @@ struct __attribute__((packed)) odji_rsp {
 #define PATH_MENU_CMD    ODJI_DIR "/menu.cmd"
 #define PATH_SCAN_TXT    ODJI_DIR "/scan-results.txt"
 #define PATH_ANALOG_CONF ODJI_DIR "/analog.conf"
+#define PATH_ANALOG_CONF_NEW ODJI_DIR "/analog.conf.new"
 #define PATH_RF_SWITCH   ODJI_DIR "/s2_rf_switch.sh"
 #define PATH_RF_SWITCH_V "/vendor/odji/s2_rf_switch.sh"
 #define PATH_CANVAS_BIN  "/tmp/odji-sdr-canvas.bin"
@@ -2013,6 +2014,65 @@ static void load_analog_conf(u32 *band, u32 *ch, u32 *freq, u32 *ant)
     }
 }
 
+/* ---- Persist a daemon-found channel back into analog.conf ----
+ * The menu saves its own settings on user action; the two call sites below are
+ * daemon-originated channel changes (raceband auto-lock, live-scan auto-tune),
+ * and without this the next boot re-scans instead of restoring the channel the
+ * pilot is actually flying. Rewrites band/channel/freq_mhz in place and keeps
+ * every other key. Atomic tmp+rename; the menu uses analog.conf.tmp, we use
+ * analog.conf.new, so a concurrent menu write can never clobber a half file.
+ * channel is stored 0-based like the menu does (daemon cur_ch is 1-based). */
+static void persist_analog_channel(u32 band, u32 ch, u32 freq)
+{
+    static char in[4096];
+    static char out[8192];
+    s64 fd = sys_open(PATH_ANALOG_CONF, O_RDONLY, 0);
+    s64 n = (fd >= 0) ? sys_read((int)fd, in, sizeof(in) - 1) : -1;
+    if (fd >= 0) sys_close((int)fd);
+    if (n < 0 || n >= (s64)(sizeof(in) - 1)) n = 0; /* missing or oversized: never rewrite a conf we could not read fully */
+    in[n] = 0;
+
+    char *o = out;
+    int seen_band = 0, seen_ch = 0, seen_freq = 0;
+    const char *line = in;
+    while (*line) {
+        const char *nl = line;
+        while (*nl && *nl != '\n' && *nl != '\r') nl++;
+        size_t len = (size_t)(nl - line);
+        if (starts_with(line, "band=")) {
+            seen_band = 1;
+            o = buf_str(o, "band="); *o++ = BAND_NAMES[band][0];
+        } else if (starts_with(line, "channel=")) {
+            seen_ch = 1;
+            o = buf_str(o, "channel="); o = buf_u64(o, ch > 0 ? ch - 1u : 0u);
+        } else if (starts_with(line, "freq_mhz=")) {
+            seen_freq = 1;
+            o = buf_str(o, "freq_mhz="); o = buf_u64(o, freq);
+        } else {
+            for (size_t i = 0; i < len; i++) *o++ = line[i];
+        }
+        *o++ = '\n';
+        line = nl;
+        while (*line == '\n' || *line == '\r') line++;
+    }
+    if (!seen_band) { o = buf_str(o, "band="); *o++ = BAND_NAMES[band][0]; *o++ = '\n'; }
+    if (!seen_ch)   { o = buf_str(o, "channel="); o = buf_u64(o, ch > 0 ? ch - 1u : 0u); *o++ = '\n'; }
+    if (!seen_freq) { o = buf_str(o, "freq_mhz="); o = buf_u64(o, freq); *o++ = '\n'; }
+    *o = 0;
+
+    s64 tfd = sys_open(PATH_ANALOG_CONF_NEW, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (tfd < 0) return;
+    s64 wn = sys_write((int)tfd, out, (size_t)(o - out));
+    sys_close((int)tfd);
+    if (wn != (s64)(o - out)) { sys_unlink(PATH_ANALOG_CONF_NEW); return; }
+    if (sys_rename(PATH_ANALOG_CONF_NEW, PATH_ANALOG_CONF) < 0) sys_unlink(PATH_ANALOG_CONF_NEW);
+    char msg[160], *mp = msg;
+    mp = buf_str(mp, "s2_sdr_daemon: saved channel to analog.conf: ");
+    mp = buf_str(mp, BAND_NAMES[band]); mp = buf_u64(mp, ch);
+    mp = buf_str(mp, " "); mp = buf_u64(mp, freq); mp = buf_str(mp, " MHz\n");
+    out_str(msg);
+}
+
 /* ---- Restore stock O4 digital scanning (<100 ms, no die reboot!) ---- */
 static void __attribute__((unused)) restore_digital_mode(int fd)
 {
@@ -3576,7 +3636,8 @@ int c_main(int argc, char **argv)
                                         cur_rms = sres[4] > sres[6] ? sres[4] : sres[6];
                                     }
                                     if (cur_rms < 1000u) {
-                                        quick_scan_raceband(fd, &cur_band, &cur_ch, &cur_freq);
+                                        if (quick_scan_raceband(fd, &cur_band, &cur_ch, &cur_freq))
+                                            persist_analog_channel(cur_band, cur_ch, cur_freq);
                                     }
                                 }
                                 u32 nf = g_nf_override ? g_nf_override : mhz_to_nf(cur_freq);
@@ -3641,6 +3702,7 @@ int c_main(int argc, char **argv)
                                 u32 bb = cur_band, bc = cur_ch > 0 ? cur_ch - 1u : 0u;
                                 run_live_scan(fd, do_all, &bb, &bc, &cur_dbm);
                                 cur_band = bb; cur_ch = bc + 1u; cur_freq = BAND_FREQ[bb][bc];
+                                persist_analog_channel(cur_band, cur_ch, cur_freq);
                                 g_nf_override = 0u;
                                 g_finetune_nf = 0;
                                 u32 nf = mhz_to_nf(cur_freq);
@@ -3653,13 +3715,16 @@ int c_main(int argc, char **argv)
                                     g_ant_probe_rem = (cur_ant == 0u) ? 1u : 0u;
                                 }
                                 cur_mode = 1;
-                                /* Flush any stale stick presses queued during the scan so video resumes cleanly */
+                                /* Drop commands queued during the long scan (stale stick presses etc.) so video
+                                 * resumes cleanly on the new channel: advance the read position to the current
+                                 * EOF. Never read the file and fold the drained byte count into cn -- that used
+                                 * to push cmd_pos past EOF, trip the truncate reset, and replay the ENTIRE
+                                 * analog.cmd backlog after every scan. */
                                 s64 ffd = sys_open(PATH_ANALOG_CMD, O_RDONLY, 0);
                                 if (ffd >= 0) {
-                                    static char drainb[16384];
-                                    s64 dn = sys_read((int)ffd, drainb, sizeof(drainb));
+                                    s64 ef = sys_lseek((int)ffd, 0, SEEK_END);
                                     sys_close((int)ffd);
-                                    if (dn > 0) cn = dn;
+                                    if (ef >= (s64)cmd_pos) cn = ef - (s64)cmd_pos;
                                 }
                                 break;
                             }
