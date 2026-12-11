@@ -21,6 +21,13 @@
 # parked in Little Kernel; a goggles power cycle clears it, or re-run from
 # the PC with go_analog.sh. Nothing persistent is modified by this script.
 
+FORCE_ANALOG=0
+TUNE_CMD=""
+if [ "$1" = "--analog" ]; then
+  FORCE_ANALOG=1
+  TUNE_CMD="$2"
+fi
+
 ODJI=/data/local/tmp/odji
 LOG=$ODJI/bringup-on.log
 RX=$ODJI/lk_rx.log
@@ -286,6 +293,7 @@ log "POST ping OK: $(tr '\n' ' ' < "$ODJI/ping_post.txt")"
 # When startup=0 (ALWAYS DIGITAL) or mode=0, keep the daemon ready in digital
 # mode so it does not hijack an active digital (O4/O3) link or pop open the menu.
 want_analog() {
+  [ "$FORCE_ANALOG" = "1" ] && return 0
   conf="$ODJI/analog.conf"
   [ -f "$conf" ] || return 0
   st=0; md=0
@@ -296,6 +304,30 @@ want_analog() {
     esac
   done < "$conf"
   [ "$st" = "1" ] && [ "$md" = "1" ]
+}
+
+resolve_tune_cmd() {
+  case "$TUNE_CMD" in
+    "set-mode analog band "*)
+      printf '%s' "$TUNE_CMD"
+      return 0
+      ;;
+  esac
+  if [ -f "$ODJI/analog.conf" ]; then
+    cb=""; cc=""; cf=""
+    while IFS='=' read -r k v; do
+      case "$k" in
+        band)     cb="$v" ;;
+        channel)  cc="$v" ;;
+        freq_mhz) cf="$v" ;;
+      esac
+    done < "$ODJI/analog.conf"
+    if [ -n "$cb" ] && [ -n "$cc" ] && [ -n "$cf" ]; then
+      printf 'set-mode analog band %s ch %d freq %s' "$cb" "$((cc + 1))" "$cf"
+      return 0
+    fi
+  fi
+  printf 'set-mode analog band D ch 7 freq 5584'
 }
 
 if [ -x "$DAEMON" ]; then
@@ -310,9 +342,10 @@ if [ -x "$DAEMON" ]; then
   setsid "$DAEMON" --daemon > "$ODJI/sdr-daemon.log" 2>&1 < /dev/null &
   sleep 3
   if want_analog; then
+    TUNE_LINE=$(resolve_tune_cmd)
     {
       printf 'set-amask 0x04\n'
-      printf 'set-mode analog band D ch 7 freq 5584\n'
+      printf '%s\n' "$TUNE_LINE"
       printf 'set-nosig 1\n'
     } >> "$ODJI/analog.cmd"
     sleep 3
@@ -323,7 +356,7 @@ if [ -x "$DAEMON" ]; then
     done
     echo 'set-amask 0x04' >> "$ODJI/analog.cmd"
     touch "$ODJI/analog-on" 2>/dev/null
-    log "daemon restarted + tuned (ANT2 D7 5584)"
+    log "daemon restarted + tuned ($TUNE_LINE)"
   else
     {
       printf 'set-amask 0x04\n'
