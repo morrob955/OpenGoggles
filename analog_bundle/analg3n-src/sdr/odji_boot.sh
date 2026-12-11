@@ -48,6 +48,8 @@ fi
 for old_bg in "$STATE_DIR/bg"/*.jpg; do
     [ -f "$old_bg" ] || continue
     case "$(basename "$old_bg")" in
+        og_*)
+            ;;
         analg3n_carbon.jpg|analg3n_horizon.jpg|analg3n_night_grid.jpg|analg3n_obsidian.jpg|analg3n_radar.jpg|analg3n_topo.jpg|analg3n_topo_clean.jpg)
             rm -f "$old_bg" 2>/dev/null || true
             ;;
