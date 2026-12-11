@@ -2593,6 +2593,40 @@ static s32 compute_rssi_dbm(u32 pk_iq)
     return dbm;
 }
 
+/* One-shot live I/Q debug capture ("dumpiq"). Strip windows are sub-field and
+ * carry no V-sync, so offline replay cannot decode them; grab TWO full fields
+ * from win_start instead. Worst-case wait ~2 fields (~43 ms @10.24M), far
+ * inside the 1 MiB ring (~102 ms), so the producer cannot lap us. */
+static u8 g_dbg_iq[2u * FM_FIELD_PAL_10M_B] __attribute__((aligned(64)));
+
+static void iq_dump_two_fields(u64 win_start, u32 epoch)
+{
+    u32 vm  = __atomic_load_n(&g_bb_vmode, __ATOMIC_ACQUIRE);
+    u32 f1  = (vm == 1u)
+                  ? ((g_locked_ntsc ? FM_FIELD_NTSC_B : FM_FIELD_PAL_B) >> 1)
+                  : (g_locked_ntsc ? FM_FIELD_NTSC_10M_B : FM_FIELD_PAL_10M_B);
+    u64 dneed = win_start + (u64)f1 * 2u;
+    if (!bb_wait_for_wr(dneed, epoch)) return;
+    u64 wr2    = __atomic_load_n(&g_bb_wr, __ATOMIC_ACQUIRE);
+    u64 dlen64 = (wr2 >= dneed) ? (u64)f1 * 2u : (wr2 - win_start);
+    u32 dlen   = (dlen64 > (u64)sizeof(g_dbg_iq)) ? (u32)sizeof(g_dbg_iq) : (u32)dlen64;
+    bb_ring_copy_out(win_start, g_dbg_iq, dlen);
+    write_file_atomic(ODJI_DIR "/iqdump.tmp", ODJI_DIR "/iqdump.i8", g_dbg_iq, (size_t)dlen);
+    static char ibuf[64];
+    char *ip = ibuf;
+    ip = buf_str(ip, "fs=");
+    ip = buf_u64(ip, (u64)g_demod.sample_rate_hz);
+    ip = buf_str(ip, " field=");
+    ip = buf_u64(ip, (u64)f1);
+    ip = buf_str(ip, " win=");
+    ip = buf_u64(ip, (u64)dlen);
+    *ip = '\0';
+    write_file_atomic(ODJI_DIR "/iqdump.info.tmp", ODJI_DIR "/iqdump.info",
+                      ibuf, (size_t)(ip - ibuf));
+    static const char dbg_wr[] = "[dbg] iqdump two-field window written\n";
+    sys_write(2, dbg_wr, sizeof(dbg_wr) - 1);
+}
+
 static void demod_worker_main(void)
 {
     u32    seen_epoch        = 0xffffffffu;
@@ -2747,19 +2781,7 @@ static void demod_worker_main(void)
             bb_ring_copy_out(win_start, g_slice_buf, win_len);
             if (__atomic_load_n(&g_iq_dump_req, __ATOMIC_RELAXED)) {
                 __atomic_store_n(&g_iq_dump_req, 0u, __ATOMIC_RELAXED);
-                write_file_atomic(ODJI_DIR "/iqdump.tmp", ODJI_DIR "/iqdump.i8",
-                                  g_slice_buf, (size_t)win_len);
-                static char ibuf[64];
-                char *ip = ibuf;
-                ip = buf_str(ip, "fs=");
-                ip = buf_u64(ip, (u64)g_demod.sample_rate_hz);
-                ip = buf_str(ip, " win=");
-                ip = buf_u64(ip, (u64)win_len);
-                *ip = '\0';
-                write_file_atomic(ODJI_DIR "/iqdump.info.tmp", ODJI_DIR "/iqdump.info",
-                                  ibuf, (size_t)(ip - ibuf));
-                static const char dbg_wr[] = "[dbg] iqdump slice written\n";
-                sys_write(2, dbg_wr, sizeof(dbg_wr) - 1);
+                iq_dump_two_fields(win_start, seen_epoch);
             }
 
             u32 h_before = g_demod.hsync_count;
@@ -3059,19 +3081,7 @@ static void demod_worker_main(void)
         u32 h_before = g_demod.hsync_count;
         if (__atomic_load_n(&g_iq_dump_req, __ATOMIC_RELAXED)) {
             __atomic_store_n(&g_iq_dump_req, 0u, __ATOMIC_RELAXED);
-            write_file_atomic(ODJI_DIR "/iqdump.tmp", ODJI_DIR "/iqdump.i8",
-                              g_slice_buf, (size_t)field_b);
-            static char ibuf[64];
-            char *ip = ibuf;
-            ip = buf_str(ip, "fs=");
-            ip = buf_u64(ip, (u64)g_demod.sample_rate_hz);
-            ip = buf_str(ip, " field=");
-            ip = buf_u64(ip, (u64)field_b);
-            *ip = '\0';
-            write_file_atomic(ODJI_DIR "/iqdump.info.tmp", ODJI_DIR "/iqdump.info",
-                              ibuf, (size_t)(ip - ibuf));
-            static const char dbg_wr[] = "[dbg] iqdump field written\n";
-            sys_write(2, dbg_wr, sizeof(dbg_wr) - 1);
+            iq_dump_two_fields(win_start, seen_epoch);
         }
         u32 v_before = g_demod.vsync_count;
         u32 c_before = g_demod.color_lines_count;

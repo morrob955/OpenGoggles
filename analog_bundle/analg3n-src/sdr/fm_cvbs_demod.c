@@ -832,7 +832,9 @@ static void decode_scanline(fm_cvbs_demod_t *d)
         float acc_mul = (pll_amp_now > 0.025f) ? (0.15f / pll_amp_now) : 1.0f;
         if (acc_mul < 0.85f) acc_mul = 0.85f;
         if (acc_mul > 2.40f) acc_mul = 2.40f;
-        const float c_gain = 2.35f * chroma_sat * (is_pal_now ? acc_mul : 1.0f);
+        /* ACC applies to NTSC too: a weak/rolled-off burst (pll_amp << 0.15) would otherwise
+         * render washed-out chroma plus noise-driven casts, while PAL got the boost. */
+        const float c_gain = 2.35f * chroma_sat * acc_mul;
         const float w_sc_eff = w_sc + d->chroma_fsc_dphi / d->nom_line_samples;
         const float cb_mid   = 6.55f * us_to_s;
         /* Pre-rotate oscillator by conj(ref) and fold c_gain * 0.5f * inv_video_span once per line! */
