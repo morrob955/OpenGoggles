@@ -145,6 +145,7 @@ static int16_t *synthesize_ntsc_fm_iq(const uint32_t *ref_img, uint32_t fs,
                                       int n_fields, float snr_db, float lo_off_hz,
                                       float dev_hz, int fading, uint32_t *out_count)
 {
+    const int mono_burst = (getenv("ODJI_MONO") != NULL);
     const double line_dur = 1.0 / 15734.2657;
     const double fsc      = 3579545.45;
     const int lines_per_field = 262;
@@ -189,7 +190,7 @@ static int16_t *synthesize_ntsc_fm_iq(const uint32_t *ref_img, uint32_t fs,
                     } else if (t_us >= 5.3 && t_us < 7.8) {
                         /* True SMPTE 170M continuous-clock NTSC color burst: 180 deg (-cos) */
                         double ph_b = TWO_PI * fsc * t_abs;
-                        cvbs = 0.286 - 0.143 * cos(ph_b);
+                        cvbs = mono_burst ? 0.286 : 0.286 - 0.143 * cos(ph_b);
                     } else if (t_us >= 9.6 && t_us < 62.0 && active_y >= 0 && active_y < 240) {
                         int px = (int)(((t_us - 9.6) / 52.4) * 640.0);
                         if (px < 0) px = 0;

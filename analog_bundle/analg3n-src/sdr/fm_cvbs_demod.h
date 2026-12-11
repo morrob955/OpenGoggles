@@ -105,6 +105,7 @@ typedef struct {
     float    chroma_pll_c;
     float    chroma_pll_s;
     float    chroma_inst_amp;
+    float    porch_noise_amp;  /* IIR porch noise floor at fsc (mono-source reference) */
     float    chroma_fsc_dphi;
     int      chroma_pll_init;
     int      chroma_active;

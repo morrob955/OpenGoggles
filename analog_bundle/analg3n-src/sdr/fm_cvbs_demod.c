@@ -546,6 +546,36 @@ static void decode_scanline(fm_cvbs_demod_t *d)
             float amp  = fast_sqrtf(c_re * c_re + c_im * c_im);
             d->last_burst_amp = amp * amp;
 
+            /* Porch noise reference at fsc (post-burst porch 8.1..9.3 us, same clock
+             * phase): a monochrome source puts burst amp and porch noise at the same
+             * level (ratio ~1); a real coherent burst sits several times above it. */
+            {
+                int nb0 = (int)(8.1f * us_to_s);
+                int nb1 = (int)(9.3f * us_to_s);
+                if (nb1 > d->line_len - 1) nb1 = d->line_len - 1;
+                if (nb1 - nb0 >= 4) {
+                    float nacc_c = 0.0f, nacc_s = 0.0f;
+                    double phn0 = wrap_2pi_d(ph_base_d + w_sc_d * (double)nb0);
+                    float x_c = (float)fs_cos_d(phn0);
+                    float y_s = (float)fs_sin_d(phn0);
+                    float c_stp = (float)fs_cos_d(w_sc_d), s_stp = (float)fs_sin_d(w_sc_d);
+                    int nn = 0;
+                    for (int i = nb0; i < nb1; i++) {
+                        float v = (d->line_buf[i] - blank_avg) * inv_video_span;
+                        nacc_c += v * x_c;
+                        nacc_s += v * y_s;
+                        float t_ = x_c * c_stp - y_s * s_stp;
+                        y_s = x_c * s_stp + y_s * c_stp;
+                        x_c = t_;
+                        nn++;
+                    }
+                    if (nn >= 4) {
+                        float namp = 2.0f * fast_sqrtf(nacc_c * nacc_c + nacc_s * nacc_s) / (float)nn;
+                        d->porch_noise_amp = 0.85f * d->porch_noise_amp + 0.15f * namp;
+                    }
+                }
+            }
+
             if (amp > 0.022f && amp < 0.65f) {
                 if (!d->chroma_pll_init) {
                     d->chroma_pll_c    = c_re;
@@ -650,8 +680,11 @@ static void decode_scanline(fm_cvbs_demod_t *d)
                 float coh_off = (d->click_rate > 0.08f) ? 0.48f : 0.34f;
                 float amp_on  = (d->click_rate > 0.08f) ? 0.036f : 0.022f;
                 /* Hysteretic color killer gated by BOTH amplitude AND inter-line phase coherence */
-                if (!d->chroma_active && pll_amp > amp_on && b_coh > coh_on) d->chroma_active = 1;
-                else if (d->chroma_active && (pll_amp < 0.015f || b_coh < coh_off)) d->chroma_active = 0;
+                float snr = amp / (d->porch_noise_amp + 1e-5f);
+                if (!d->chroma_active && pll_amp > amp_on && b_coh > coh_on &&
+                    snr > 2.6f) d->chroma_active = 1;
+                else if (d->chroma_active && (pll_amp < 0.015f || b_coh < coh_off ||
+                                              snr < 1.7f)) d->chroma_active = 0;
 
                 /* Mute chroma on unlocked / noisy lines to prevent false rainbow confetti */
                 if (d->chroma_active && pll_amp > 1e-5f && sync_height_valid && d->missed_hsync <= 2) {
