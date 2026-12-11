@@ -715,7 +715,8 @@ int am_ppm_load(const char *path, am_image_t *img)
         fclose(f); return -1;
     }
     if (fscanf(f, "%d %d %d", &w, &h, &maxv) != 3 || maxv != 255 ||
-        w <= 0 || h <= 0) {
+        w <= 0 || h <= 0 || w > 8192 || h > 8192) {
+        /* sanity cap: keeps (size_t)w*h*3 from wrapping on corrupt headers */
         fclose(f); return -1;
     }
     if (fgetc(f) == EOF) { fclose(f); return -1; }
@@ -2964,7 +2965,7 @@ static void am_write_atomic(const char *path, const char *content)
 
 static void am_write_conf(void)
 {
-    char buf[1536];
+    char buf[4096];
     am_settings_format(buf, sizeof buf, &g_set);
     am_write_atomic(AM_CONF_FILE, buf);
 }
@@ -3429,7 +3430,15 @@ static unsigned long g_paint_rev = 0;
 static void am_paint(int on, int was_on)
 {
     if (am_live_analog_active()) {
-        if (g_panel_valid) g_panel_valid = 0;
+        /* Live analog started while the menu panel was still captured: restore
+         * the stock pixels before dropping the panel. Without the restore the
+         * !on && was_on branch below never runs (we return first) and the menu
+         * region ghosts over the UI when analog ends. Single-caller (worker
+         * thread), so no lock needed here. */
+        if (g_panel_valid) {
+            am_restore_all(&g_panel);
+            g_panel_valid = 0;
+        }
         g_paint_rev = 0;
         return;
     }
@@ -3490,8 +3499,16 @@ static void *am_worker(void *arg)
     while (g_run) {
         long ms = am_now_ms();
         if (ms - g_last_scan > 2000) {
+            unsigned long old_surf[AM_MAX_SURF];
+            int old_n = g_nsurf;
+            memcpy(old_surf, g_surf, sizeof old_surf);
             g_nsurf = am_scan_maps();
             g_last_scan = ms;
+            /* UI surfaces moved (mode switch, UI rebuild): captured backups now
+             * belong to dead surfaces - dropping them forces a re-capture on the
+             * next paint instead of restoring old pixels onto new surfaces. */
+            if (g_nsurf != old_n || memcmp(old_surf, g_surf, sizeof old_surf) != 0)
+                am_drop_backups();
             if (!g_pre_push_registered) am_register_pre_push();
             if (!g_sound_tick)
                 g_sound_tick = (int (*)(int))dlsym(RTLD_DEFAULT, "odji_sounds_menu_tick");
@@ -3502,7 +3519,7 @@ static void *am_worker(void *arg)
         if (!on) g_on = 0;
         if (on && !was_on) {
             pthread_mutex_lock(&g_state_mtx);
-            char buf[2048];
+            char buf[4096];
             if (am_read_file(AM_CONF_FILE, buf, sizeof buf) > 0)
                 am_settings_parse(buf, &g_set);
             if (am_read_file(AM_STATUS, buf, sizeof buf) > 0)
@@ -3627,7 +3644,7 @@ static int am_start(void)
     am_theme_defaults(&g_theme);
     am_settings_defaults(&g_set);
     am_status_defaults(&g_st);
-    char buf[2048];
+    char buf[4096];
     int migrate_conf = 0;
     if (am_read_file(AM_CONF_FILE, buf, sizeof buf) > 0) {
         if (!am_find_key(buf, "bg_rev")) migrate_conf = 1;

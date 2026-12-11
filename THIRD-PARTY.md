@@ -236,10 +236,18 @@ names and recording paths moved:
   user images.
 - **Wallpapers**: `analg3n_*.jpg` renamed to `og_*.jpg` in the menu tree and
   `installer/payload/bg/` (`build_payload.sh` copies from the menu tree).
+- **Menu edge-case hardening** (same file, later commit): `am_paint` restores the
+  captured stock pixels when live analog starts with the menu panel open (the
+  early-return path used to drop the panel without restoring, ghosting the menu
+  region over the UI); the 2 s maps rescan drops captured surface backups when the
+  UI surface addresses move (stale backups would restore old pixels onto new
+  surfaces); conf read/write buffers unified at 4096 B (write side was 1536 B,
+  read side 2048 B, device conf ~566 B); `am_ppm_load` sanity-caps dimensions at
+  8192 px so corrupt headers cannot wrap the pixel-buffer allocation.
 
 All bundled binaries were rebuilt from the modified tree with the documented commands
 (NDK r27 clang for the aarch64 engine and mods) and are verified by the installer at
-install time: `mod_analog_menu.so` md5 `a26216e17542791269c5f09c2971c8de` (116,336 B),
+install time: `mod_analog_menu.so` md5 `2dc36c8ed5410feca560d615175df2a3` (116,776 B),
 `mod_sdr_view.so` md5 `c5324278788cd4607dfce742c228947c` (66,808 B), `s2_sdr_daemon`
 md5 `7fa88d6b524959f034d5902037f6d35e` (340,824 B), `odji_boot.sh` md5
 `9366ef7c1091470a92383231dbc674ce`.
