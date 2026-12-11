@@ -2927,6 +2927,11 @@ static void am_log(const char *fmt, ...)
     va_list ap;
     FILE *f = fopen(AM_LOG_FILE, "a");
     if (!f) return;
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    unsigned long sod = (unsigned long)(ts.tv_sec % 86400);
+    fprintf(f, "%02lu:%02lu:%02lu.%03ld ",
+            sod / 3600, (sod / 60) % 60, sod % 60, ts.tv_nsec / 1000000);
     va_start(ap, fmt);
     vfprintf(f, fmt, ap);
     va_end(ap);

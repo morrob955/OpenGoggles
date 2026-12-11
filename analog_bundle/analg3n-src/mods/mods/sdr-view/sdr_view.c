@@ -1194,8 +1194,13 @@ static void sv_log(const char *fmt, ...)
 {
     FILE *f = fopen(SV_LOG_PATH, "a");
     if (!f) return;
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    unsigned long sod = (unsigned long)(ts.tv_sec % 86400);
     va_list ap;
     va_start(ap, fmt);
+    fprintf(f, "[sdr-view] %02lu:%02lu:%02lu.%03ld ",
+            sod / 3600, (sod / 60) % 60, sod % 60, ts.tv_nsec / 1000000);
     fprintf(f, "[sdr-view] ");
     vfprintf(f, fmt, ap);
     fputc('\n', f);

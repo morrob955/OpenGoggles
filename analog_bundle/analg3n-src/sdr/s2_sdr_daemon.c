@@ -281,6 +281,34 @@ static u64 now_us(void)
     return (u64)ts.tv_sec * 1000000ULL + (u64)ts.tv_nsec / 1000ULL;
 }
 
+static u64 now_wall_ms(void)
+{
+    struct timespec ts = {0, 0};
+    sc6(SYS_clock_gettime, 0, (u64)&ts, 0, 0, 0, 0); /* CLOCK_REALTIME */
+    return (u64)ts.tv_sec * 1000ULL + (u64)ts.tv_nsec / 1000000ULL;
+}
+
+/* Wall-clock "HH:MM:SS.mmm " prefix so flight logs correlate with wall time */
+static void log_emit_ts(char *b, size_t n)
+{
+    static const char dig[] = "0123456789";
+    char ts[24];
+    u64 ms  = now_wall_ms();
+    u64 sod = (ms / 1000ULL) % 86400ULL;
+    u32 h  = (u32)(sod / 3600ULL);
+    u32 mi = (u32)((sod / 60ULL) % 60ULL);
+    u32 s  = (u32)(sod % 60ULL);
+    u32 r  = (u32)(ms % 1000ULL);
+    char *o = ts;
+    *o++ = dig[h / 10];        *o++ = dig[h % 10];        *o++ = ':';
+    *o++ = dig[mi / 10];       *o++ = dig[mi % 10];       *o++ = ':';
+    *o++ = dig[s / 10];        *o++ = dig[s % 10];        *o++ = '.';
+    *o++ = dig[r / 100];       *o++ = dig[(r / 10) % 10]; *o++ = dig[r % 10];
+    *o++ = ' ';
+    sys_write(1, ts, (size_t)(o - ts));
+    sys_write(1, b, n);
+}
+
 /* ---- Minimal freestanding string/format helpers ---- */
 static size_t slen(const char *s) { size_t n = 0; while (s[n]) n++; return n; }
 static int streq(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == 0 && *b == 0; }
@@ -1516,7 +1544,7 @@ static void apply_rf_gain_idx(int fd, s32 idx)
             lp = buf_str(lp, " tpls=");  lp = buf_u64(lp, res[2]);
             lp = buf_str(lp, " rb=0x");  lp = buf_hex16(lp, res[3]);
             *lp++ = '\n';
-            sys_write(1, lbuf, (size_t)(lp - lbuf));
+            log_emit_ts(lbuf, (size_t)(lp - lbuf));
         }
     }
 }
@@ -3230,7 +3258,7 @@ static void demod_worker_main(void)
                 pp = buf_str(pp, " chxr=");     pp = buf_u64(pp, (u64)g_demod.dbg_chaos_rows);
                 pp = buf_str(pp, " ok=");       pp = buf_u64(pp, (u64)g_demod.dbg_ok);
                 *pp++ = '\n';
-                sys_write(1, pb, (size_t)(pp - pb));
+                log_emit_ts(pb, (size_t)(pp - pb));
                 s_sum_dec_us = s_sum_ren_us = s_sum_rf2shm_us = 0ULL;
                 s_flip_cnt = 0u;
             }
@@ -3419,7 +3447,7 @@ static void demod_worker_main(void)
             pp = buf_str(pp, " usb_ms="); pp = buf_u64(pp, (u64)__atomic_load_n(&g_bb_usb_ms, __ATOMIC_RELAXED));
             pp = buf_str(pp, " ok="); pp = buf_u64(pp, (u64)tbc_ok);
             *pp++ = '\n';
-            sys_write(1, pb, (size_t)(pp - pb));
+            log_emit_ts(pb, (size_t)(pp - pb));
         }
     }
 }
@@ -3552,7 +3580,7 @@ static void dvr_worker_main(void)
                 char m[180], *mp = m;
                 mp = buf_str(mp, "[dvr] recording started: ");
                 mp = buf_str(mp, clip_path); *mp++ = '\n';
-                sys_write(1, m, (size_t)(mp - m));
+                log_emit_ts(m, (size_t)(mp - m));
             } else {
                 __atomic_store_n(&g_dvr_want, 0, __ATOMIC_RELEASE);
                 __atomic_store_n(&g_dvr_recording, 0, __ATOMIC_RELEASE);
@@ -3567,7 +3595,7 @@ static void dvr_worker_main(void)
             mp = buf_str(mp, "[dvr] recording saved: ");
             mp = buf_str(mp, clip_path);
             mp = buf_str(mp, " frames="); mp = buf_u64(mp, nframes); *mp++ = '\n';
-            sys_write(1, m, (size_t)(mp - m));
+            log_emit_ts(m, (size_t)(mp - m));
         }
 
         if (dfd < 0) {
@@ -3916,7 +3944,7 @@ int c_main(int argc, char **argv)
                                     sp = buf_str(sp, " "); sp = buf_u64(sp, cur_freq);
                                     sp = buf_str(sp, "MHz (nf=0x"); sp = buf_hex16(sp, nf);
                                     sp = buf_str(sp, ")\n");
-                                    out_str(smsg);
+                                    log_emit_ts(smsg, slen(smsg));
                                 }
                             } else {
                                 cur_mode = 0;
@@ -4239,7 +4267,7 @@ int c_main(int argc, char **argv)
                             lp = buf_s64(lp, g_ant_scores[i]);
                         }
                         *lp++ = '\n';
-                        sys_write(1, lb, (size_t)(lp - lb));
+                        log_emit_ts(lb, (size_t)(lp - lb));
                     }
                     bb_signal_epoch(pipe_pending_reset);
                     pipe_pending_reset = 0;
