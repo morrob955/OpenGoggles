@@ -194,7 +194,11 @@ void fm_cvbs_init(fm_cvbs_demod_t *d, uint32_t sample_rate_hz, int enable_color)
      * set-chroma-lpf cmd knob stay for live A/B on real RF. */
     fm_cvbs_set_chroma_lpf(d, 0.0f);
     d->chroma_gain_mul = 1.0f;
-    d->chroma_vsign_mul = 1.0f;
+    /* NTSC chroma V sign: +1 rendered hues complementary against a live color
+     * feed. Calibrated on the unit 2026-12-11 against a color SMPTE reference
+     * (mirror-capture A/B: +1 scrambles the bar hue order, -1 restores SMPTE
+     * white/yellow/cyan/green/magenta/red/blue; user-confirmed on goggles). */
+    d->chroma_vsign_mul = -1.0f;
     /* Library default OFF so synthetic reference suites stay bit-exact; the
      * daemon turns it on for the product (set-auto-level knob overrides). */
     d->ae_on = 0;

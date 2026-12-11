@@ -6,11 +6,11 @@ Built by **Sluggy** — ☕ [buymeacoffee.com/sluggy](https://buymeacoffee.com/s
 
 ![Goggles 3 GUI installer](docs/screenshot-gui.png)
 
-![OpenGoggles menu](docs/screenshot-channels.png)
+![OpenGoggles menu](docs/screenshot-menu.png)
 
 ![Analog FPV decoded live from a 5.8 GHz VTX](docs/screenshot-analog-video.png)
 
-*Left: the one-click Windows GUI. Middle: the OpenGoggles cascade menu on the goggles.
+*Left: the one-click Windows GUI. Middle: the cascade menu over a live analog feed.
 Right: the analog feed decoded in-flight from a 5.8 GHz VTX pointed at a test-pattern
 monitor (OSD included).*
 
@@ -100,7 +100,7 @@ demod re-init, so a restart never loses calibration):
 
 | Command | Effect |
 |---|---|
-| `set-chroma-vsign -1` | Flip V (R-Y) polarity for VTX chains that invert it vs standard NTSC |
+| `set-chroma-vsign N` | V (R-Y) polarity; **ships -1** — calibrated 2026-12-11 against a color SMPTE reference (mirror-capture A/B: +1 renders hues complementary) |
 | `set-chroma-gain N` | Chroma gain, 0.1x steps |
 | `set-chroma-rot D` | Chroma reference axis rotation, degrees |
 | `set-chroma-lpf F` | Chroma LPF cutoff, MHz (ships bypassed) |
@@ -112,7 +112,15 @@ Measured pipeline stages on the unit (daemon perf line, NTSC full-field):
 - modem USB epoch streaming: ~70-100 ms per 4-field epoch (~68 ms of video) — this
   paces the whole chain;
 - decode: 11-21 ms per field, render 1-5 ms;
-- output cadence: ~37-53 fps against the 59.94 field rate.
+- output cadence: ~37-53 fps against the 59.94 field rate;
+- view blit + shm-to-OLED: 6-18 ms; OLED analog timing: 100 Hz genlock (scan-out 0-10 ms).
+
+End to end that puts the goggles side at ~40-60 ms typical; add the analog
+camera/VTX front-end (~15-30 ms, not measurable from this side) and the whole
+chain lands around ~60-90 ms versus ~25-40 ms for pure analog goggles. The mean is
+tolerable; the *swing* is not - decode spikes past the field period make the delay
+breathe, which is what reads as lag in flight. Bounding that swing is the active
+work item.
 
 **Known limitation:** at full-field cost above the 16.7 ms NTSC field period the
 renderer snaps to the latest field and skips the occasional one, which reads as
@@ -129,6 +137,7 @@ but is not reliable on this firmware yet; full-field ships as the stable choice.
 | `analog_bundle/` (top level) | Original MIT-era tooling: old daemon/hook binaries, `bringup_on.sh`, `observer.sh`, themes |
 | `app/` | The GUI (`goggles_gui.py`): one-click root + analog install; the analog button delegates to the v1 installer so GUI and CLI never drift |
 | `docs/` | Screenshots |
+| `tools/` | Bench diagnostics: `g3_mirror.py` captures the presented frame over the hook's screen-mirror server (`adb forward tcp:5900 tcp:5900`) |
 
 ## Credits
 
