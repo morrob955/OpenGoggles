@@ -134,19 +134,19 @@ but is not reliable on this firmware yet; full-field ships as the stable choice.
 
 **From [AnalG3N](https://codeberg.org/yi5/AnalG3N) (GPL-3.0-or-later).** The shipped
 analog stack — SDR daemon lineage, on-device bring-up, cascade menu and installer —
-is based on AnalG3N. The persistent-root mechanism (the `gps.default.so` boot patch
-and the self-rearming `upgrade_test` trigger) and the OpenGoggles layer on top
-(branding, wallpapers, channel memory across reboots, boot auto-launch, queue-replay
-and wallpaper-cleanup fixes) are our own original work. Full provenance, patch notes
-and per-file licenses: **`THIRD-PARTY.md`**.
+is based on AnalG3N. Full provenance, patch notes and per-file licenses:
+**`THIRD-PARTY.md`**.
 
 **From [OpenDJI](https://github.com/lap87/OpenDJI) by LAP87 (MIT).** AnalG3N itself
 builds on OpenDJI's Sparrow2 SDR stack and on-device UI mod framework; every
 OpenDJI-derived component is itemized in `THIRD-PARTY.md`.
 
-**Original to this repo:** the Windows one-click launcher, the `enable_adb.py` DUML
-tool, the on-device observer/replay rig, the fast auto-exposure demod work, and the
-Windows GUI under `app/` (root + analog install wiring on top of the v1 installer).
+**Original to this repo:** the persistent-root mechanism (the `gps.default.so` boot
+patch and the self-rearming `upgrade_test` trigger), the OpenGoggles layer on top
+(branding, wallpapers, channel memory across reboots, boot auto-launch, queue-replay
+and wallpaper-cleanup fixes), the Windows one-click launcher, the `enable_adb.py`
+DUML tool, the on-device observer/replay rig, the fast auto-exposure demod work, and
+the Windows GUI under `app/` (root + analog install wiring on top of the v1 installer).
 
 ## License
 
