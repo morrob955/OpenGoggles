@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# AnalG3N — One-Click Permanent Analog FPV & QoL Installer (macOS / Linux)
-# https://codeberg.org/yi5/AnalG3N (based on OpenDJI)
+# OpenGoggles — One-Click Permanent Analog FPV & QoL Installer (macOS / Linux)
+# Based on AnalG3N (https://codeberg.org/yi5/AnalG3N, GPL-3.0-or-later); AnalG3N based on OpenDJI
 set -euo pipefail
 cd "$(dirname "$0")"
 

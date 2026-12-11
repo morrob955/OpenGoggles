@@ -1,7 +1,7 @@
 ========================================================================
-  AnalG3N — DJI Goggles 3 Analog FPV & QoL Suite Installer (v9.0)
-  Primary Repo : https://codeberg.org/yi5/AnalG3N
-  Based on OpenDJI (https://github.com/LAP87/OpenDJI, MIT License)
+  OpenGoggles — DJI Goggles 3 Analog FPV & QoL Suite Installer (v9.1)
+  Based on AnalG3N (https://codeberg.org/yi5/AnalG3N, GPL-3.0-or-later)
+  AnalG3N based on OpenDJI (https://github.com/LAP87/OpenDJI, MIT License)
   License      : GPL-3.0-or-later
 ========================================================================
 
@@ -62,21 +62,24 @@ WHAT HAPPENS AUTOMATICALLY:
   4. Runs a /vendor write pre-flight check (never leaves /vendor mounted rw).
   5. Creates a verified backup of /vendor/lib64/gps.default.so (locally in
      backups/ and on-device).
-  6. Installs the v9.0 stack into /vendor/odji/ (0 /system writes), runs a
+  6. Installs the v9.1 stack into /vendor/odji/ (0 /system writes), runs a
      live dlopen() + HMI pre-flight check BEFORE patching gps.default.so,
      verifies all MD5s + SELinux labels, and launches the UI live.
 
 IN-GOGGLES USAGE (no PC required):
-  - On power-on, the goggles always boot 100% into stock DJI O4 digital mode
-    with AnalG3N QoL mods active (15 s O4 camera-cal auto-hide, audio policy,
+  - On power-on, the goggles boot into stock DJI O4 digital mode with
+    OpenGoggles QoL mods active (15 s O4 camera-cal auto-hide, audio policy,
     custom wallpapers, optional Night Green tint).
-  - Open AnalG3N Menu: Hold 5D Stick UP (~0.6 s) anywhere, or press 5D OK in
+  - Auto-launch: if analog mode was remembered (mode=1 + startup=1 in
+    analog.conf), the boot script goes straight into Analog on the saved
+    band/channel — no re-searching after a reboot.
+  - Open OpenGoggles Menu: Hold 5D Stick UP (~0.6 s) anywhere, or press 5D OK in
                        live Analog view. Pure 4-button DJI Native Cascade:
                        UP/DOWN move, OK toggle/open, BACK step back, LEFT/RIGHT
                        adjust inline sliders (Buzzer Volume) & 11x8 Channel Grid.
     * ANALOG FPV     : Start/Exit Analog, Band, Channel, QUALITY/FAST B/W/RAW,
                        4:3/16:9/ZOOM, Antenna, Gain, Auto Search, Analog DVR
-    * AUDIO & BEEPS  : DJI Menu Beeps, DJI Warnings, AnalG3N Beeps, Hardware PWM
+    * AUDIO & BEEPS  : DJI Menu Beeps, DJI Warnings, OpenGoggles BEEPS, Hardware PWM
                        Volume Slider (0-100%), 6 Sound Packs, Silent Preset
     * DISPLAY & UI   : 7 Themes (incl. Night Green), System-Wide Stock UI Night
                        Tint, Menu Side (Left/Right), 7 Built-In OLED Wallpapers
@@ -88,7 +91,7 @@ IN-GOGGLES USAGE (no PC required):
   - Return to DJI O4 : Select any DJI aircraft, short-press BACK in live Analog
                        view, or reboot the goggles.
 
-PERFORMANCE (v9.0 Reworked Low-Latency Pipeline on DJI Goggles 3):
+PERFORMANCE (v9.1 Reworked Low-Latency Pipeline on DJI Goggles 3):
   - Rolling Half-Field Beam-Racing TBC (zero-queue 1 MiB USB3 ring, 32x8 KiB
     Sparrow2 M7 TX ring, zero-wait warm DMA header, cross-process futex wakeup,
     3-core AArch64 NEON dirty-band OLED blit — no stale field FIFO queuing!).
@@ -107,7 +110,7 @@ MAINTENANCE, REINSTALL & EMERGENCY RECOVERY:
         Automatically falls back to option [3] if uninstall.sh is missing/fails.
 
     [2] Reinstall / Repair (./install.sh --reinstall)
-        Rewrites all v9.0 files, permissions, SELinux labels, and boot hook,
+        Rewrites all v9.1 files, permissions, SELinux labels, and boot hook,
         clears stale crash-guard/DISABLED files, and can repair a damaged
         gps.default.so from stock backup.
 

@@ -1,5 +1,6 @@
 @echo off
-rem OpenGoggles launcher - double-click to run the GUI.
+rem OpenGoggles one-click installer - double-click, plug in the goggles, done.
+rem Installs persistent root + the OpenGoggles analog stack (based on AnalG3N).
 rem Works from anywhere: %~dp0 is this file's folder.
 cd /d "%~dp0"
 
@@ -26,11 +27,49 @@ if not defined PYEXE (
   exit /b 1
 )
 
-%PYEXE% app\goggles_gui.py
-if not errorlevel 1 goto :eof
+rem Quote a real exe path so spaces survive; keep "py -3" as two bare tokens.
+set "PYQ=%PYEXE%"
+if exist "%PYEXE%" set "PYQ="%PYEXE%""
+
+set "INSTDIR=%~dp0analog_bundle\analg3n-src\installer"
+if not exist "%INSTDIR%\installer.py" (
+  echo installer.py was not found under analog_bundle\analg3n-src\installer.
+  echo The OpenGoggles folder looks incomplete - re-copy it from the source.
+  pause
+  exit /b 1
+)
+
+rem pyusb is only needed for first contact (goggles in DUML/USB mode before
+rem ADB is up). Bootstrap a local venv instead of touching the system Python.
+%PYQ% -c "import usb.core" >nul 2>nul
+if errorlevel 1 (
+  echo First run: setting up pyusb for DUML first contact - one time, about 30 s...
+  if not exist "%INSTDIR%\.venv\Scripts\python.exe" %PYQ% -m venv "%INSTDIR%\.venv"
+  if exist "%INSTDIR%\.venv\Scripts\python.exe" (
+    "%INSTDIR%\.venv\Scripts\python.exe" -m pip install --quiet --disable-pip-version-check pyusb
+    if not errorlevel 1 set "PYQ="%INSTDIR%\.venv\Scripts\python.exe""
+  )
+)
+%PYQ% -c "import usb.core" >nul 2>nul
+if errorlevel 1 (
+  echo [WARN] pyusb is not available, so DUML first contact is disabled.
+  echo [WARN] If the goggles already have ADB enabled the install still works;
+  echo [WARN] otherwise run "pip install pyusb" and start this file again.
+)
+
+rem Bundled adb first so machines without platform-tools still work.
+set "PATH=%INSTDIR%\platform-tools;%PATH%"
+
 echo.
-echo The GUI exited with an error - the reason is printed above.
-echo First-time setup is usually just:
-echo   pip install pyusb pywebview
+echo OpenGoggles one-click install - connect the goggles by USB-C when prompted.
+echo.
+%PYQ% "%INSTDIR%\installer.py" --yes %*
+if errorlevel 1 (
+  echo.
+  echo The installer stopped with an error - the reason is printed above.
+  pause
+  exit /b 1
+)
+echo.
+echo OpenGoggles installed. Power-cycle the goggles to boot into it.
 pause
-exit /b 1

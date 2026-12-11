@@ -4,98 +4,109 @@
 
 Built by **Sluggy** — ☕ [buymeacoffee.com/sluggy](https://buymeacoffee.com/sluggy)
 
-<table>
-  <tr>
-    <td align="center"><img src="docs/screenshot-gui.png" width="460" alt="OpenGoggles installer GUI"></td>
-    <td align="center"><img src="docs/screenshot-channels.png" width="460" alt="OpenGoggles menu — CHANNELS tab"></td>
-  </tr>
-  <tr>
-    <td align="center"><i>The installer GUI</i></td>
-    <td align="center"><i>The OpenGoggles menu on the goggles</i></td>
-  </tr>
-</table>
-
 ## Quick start
 
-**Before you start:** a Windows PC, Python 3.9+ (`pip install pyusb pywebview`),
-DJI Assistant 2 installed (it provides the USB drivers), and goggles on firmware
-**v01.00.1600**.
+**Before you start:** a Windows PC with Python 3.9+, a USB-C cable, DJI Assistant 2
+installed (it provides the USB drivers), and goggles on firmware **v01.00.1600**.
+On any other firmware, update first via DJI Assistant 2 — this package intentionally
+includes ZERO proprietary DJI firmware images, and the installer aborts safely on a
+version mismatch.
 
 1. **Download everything** — green **Code** button → **Download ZIP**, then extract the folder anywhere.
-2. **Run the installer** — double-click **`Start OpenGoggles.bat`**.
-3. **Follow the GUI** — plug in and power the goggles, click **Root Goggles**,
-   wait for the verify step, then click **Install Analog FPV + OpenGoggles Menu**.
-4. **On the goggles** — hold the **BACK** button to open the menu.
+2. **Power on the goggles and plug them in** by USB-C.
+3. **Double-click `Start OpenGoggles.bat`** — that's the whole PC side. It finds your
+   Python, bootstraps `pyusb` into a local venv on first run, uses the bundled adb,
+   and drives the one-click installer: firmware guard → session root over the DUML
+   handshake → SELinux pre-flight → persistent root + the full analog stack → verify.
+4. **On the goggles** — hold the **5D stick UP** (~0.6 s) to open the OpenGoggles
+   menu, jump into **ANALOG FPV**, and run **AUTO SEARCH** to lock your drone's VTX.
+   The found band/channel is saved automatically.
 
-That's the whole thing. No PC needed afterwards: every power cycle the goggles
-re-hook their own modem and re-open the menu automatically.
+No PC needed afterwards. Power-cycle and the goggles come back into OpenGoggles on
+their own: with analog mode remembered, every boot goes straight to your saved
+channel — no searching, no clicking.
 
 *For use on hardware you own. No warranty — you are responsible for your own goggles.*
 
 ## Using the menu
 
-- **Hold BACK** opens the menu. A tap on BACK closes it again.
-- **UP / DOWN** move through rows and zones. On CHANNELS, UP climbs the band strip (A-X), then the tabs.
-- **LEFT / RIGHT** switch tabs and tune band, channel and values. The D-PAD L/R setting swaps them.
-- **CHANNELS** — pick band (A-X) and channel 1-8 with the MHz readout. AUTO SEARCH scans for an active VTX.
-- **SYSTEM** — MODE / BACK TO DIGITAL toggles analog vs digital. Also D-PAD swap, sounds, DVR, stats and mods.
-- **RADIO** — antenna, route, gain, standard and fine tune for the receiver chain.
-- **PICTURE** — brightness, contrast, saturation, theme, background and presets.
+- **Hold 5D stick UP** (~0.6 s) opens the OpenGoggles menu; **hold BACK** (~1.2 s)
+  toggles it closed again.
+- In live analog video: a short **OK (center)** press opens the Analog Quick HUD
+  instantly; a short **BACK** press jumps back to digital O4.
+- UP / DOWN move through the rail and rows; LEFT / RIGHT tune values and are active
+  inside the channel grid.
+- Six categories: **ANALOG FPV** (bands A-X, channel grid, AUTO SEARCH, DVR),
+  **ANALOG HUD**, **AUDIO & BEEPS** (volume, sound packs), **DISPLAY & UI** (themes,
+  wallpapers, brightness), **WARNINGS & QOL**, **SYSTEM & LOGS** (stats, log cleaner,
+  about).
 
-![OpenGoggles menu — tab zone focused](docs/screenshot-tabs.png)
+## What the installer does
 
-## What each button does
-
-| Button | What it does |
-|---|---|
-| **Root Goggles** | Session ADB over the DUML diagnostic handshake, SELinux permissive (guarded devmem), deploys the boot payload into the stock `upgrade_test` saved-command path, arms the self-rearming trigger, reboots and verifies. |
-| **Install Analog FPV + OpenGoggles Menu** | Checks firmware, pushes the analog runtime, runs the on-device modem bring-up, installs the mods + themes, restarts the UI under the mod loader and arms boot autostart. |
-| **Unroot / Restore Stock** | Two-click confirm. Stops analog, deletes every file the installers wrote, restores the stock UI and disarms the boot trigger. Power-cycle once afterwards. |
+- **Session root, no permanent unlock:** ADB root comes up over the DUML diagnostic
+  handshake (VID 2ca3, PID 0020); the SELinux pre-flight picks a writable domain and
+  only touches `/vendor`.
+- **Persistent root:** the stock `/vendor/lib64/gps.default.so` gets a surgical
+  18-byte DT_NEEDED patch that loads `/vendor/odji/b.so` at boot, which runs
+  `/vendor/odji/odji_boot.sh` in the `dji_services` domain. A full local + on-device
+  backup of the stock file is taken first.
+- **The stack:** modem hook, SDR daemon, UI mods (cascade menu, analog source view,
+  sounds, wallpapers), themes — all installed under `/vendor/odji` and
+  `/data/local/tmp/odji`. Zero `/system` writes, zero proprietary DJI blobs shipped.
+- **Self-healing:** a black-screen watchdog restores the stock UI if the modded UI
+  dies, and the boot script re-arms everything on every power cycle.
+- **Maintenance:** `analog_bundle/analg3n-src/installer/installer.py --menu` offers
+  Uninstall / Reinstall-Repair / Emergency Backup Restore / Status on the PC side.
 
 ## How persistence works
 
-- The analog hook runs in the modem's **RAM**, never in its flash: power off and
-  the modem is stock again, until the boot payload re-injects the hook
-  automatically a few seconds into the next boot. Nothing is ever written to
-  modem firmware, so removing the payload always leaves clean stock goggles.
-- Every boot the stock `upgrade_test` saved-command path runs `persist.sh`:
-  SELinux flip, self re-arm, UI mod swap and the on-device modem bring-up.
-- Don't power-cycle within ~8 s of boot — the re-arm subshell writes the trigger
-  after that window.
-- A factory reset or firmware update wipes `/cache`; run the installer again.
-- While the GUI is open it reconnects by itself after every power cycle (DUML
-  handshake retry, logged in the console card).
+- The analog hook runs in the modem's **RAM**, never in its flash: power off and the
+  modem is stock again, until the boot hook re-injects it automatically a few seconds
+  into the next boot. Nothing is ever written to modem firmware, so removing the
+  payload always leaves clean stock goggles.
+- Every boot the patched `gps.default.so` loads `/vendor/odji/b.so`, which runs
+  `odji_boot.sh`: bring-up, UI mod swap, watchdog — and **auto-launch**: if analog
+  mode was remembered (`mode=1`, `startup=1` in `analog.conf`), it queues
+  `set-mode analog` and the daemon restores your saved band/channel directly.
+- A factory reset or firmware update wipes the installed files — run the installer
+  again.
 
 ## Firmware
 
 The analog hook and staged modem images are built and verified against
-**v01.00.1600 (build 38460)** only. On any other build the GUI disables the
-analog button and points you at DJI Assistant 2 to update first.
+**v01.00.1600 (build 38460)** only. On any other build the installer aborts before
+rooting and points you at DJI Assistant 2 to update first (or pass `--skip-fw-check`
+at your own risk).
 
 ## Repo layout
 
 | Path | Purpose |
 |---|---|
-| `Start OpenGoggles.bat` | Double-click launcher |
-| `app/` | GUI, install/unroot pipeline, DUML handshake, boot payload, `libusb0.dll` |
-| `analog_bundle/` | Everything the install button pushes: tools, hook, daemon, mods, themes |
+| `Start OpenGoggles.bat` | Windows one-click launcher |
+| `analog_bundle/analg3n-src/` | The shipped stack: vendored AnalG3N tree (`sdr/`, `mods/`, `installer/` + `payload/`) |
+| `analog_bundle/` (top level) | Original MIT-era tooling: old daemon/hook binaries, `bringup_on.sh`, `observer.sh`, themes |
+| `app/` | Helper tools: `enable_adb.py` (DUML session root), `libusb0.dll`, legacy GUI |
 | `docs/` | Screenshots |
 
 ## Credits
 
-**Original work (this repo).** The persistent root and boot-persistence
-mechanism — stock `upgrade_test` saved-command payload, self-rearming trigger,
-guarded SELinux flip, M7 modem hook and on-device bring-up for fw v01.00.1600 —
-plus the one-click GUI installer and the OpenGoggles menu redesign and themes,
-are all original work. The persistent root was developed independently, before
-this project was aware of OpenDJI.
+**From [AnalG3N](https://codeberg.org/yi5/AnalG3N) (GPL-3.0-or-later).** The shipped
+analog stack — persistent-root mechanism, boot hook, SDR daemon lineage, cascade
+menu and installer — is based on AnalG3N. The OpenGoggles layer on top (branding,
+wallpapers, channel memory across reboots, boot auto-launch, queue-replay and
+wallpaper-cleanup fixes) is our work on that base. Full provenance, patch notes and
+per-file licenses: **`THIRD-PARTY.md`**.
 
-**From [OpenDJI](https://github.com/lap87/OpenDJI) by LAP87 (MIT).** The analog
-portion builds on their Sparrow2 SDR stack (`die_probe`, `s2_usb3_ctl`,
-`s2_sdr_daemon`), the on-device UI mod framework (loader + display / input /
-sdr-view mods) and the `analog-menu` mod the OpenGoggles menu builds on. Full
-component list and licenses: see `THIRD-PARTY.md`.
+**From [OpenDJI](https://github.com/lap87/OpenDJI) by LAP87 (MIT).** AnalG3N itself
+builds on OpenDJI's Sparrow2 SDR stack and on-device UI mod framework; every
+OpenDJI-derived component is itemized in `THIRD-PARTY.md`.
+
+**Original to this repo:** the Windows one-click launcher, the `enable_adb.py` DUML
+tool, the on-device observer/replay rig, and the legacy GUI flow under `app/`.
 
 ## License
 
-MIT — see `LICENSE`. Third-party components are attributed in `THIRD-PARTY.md`.
+The repo `LICENSE` (MIT) covers the original work. The bundle ships GPL-3.0-or-later
+components (AnalG3N lineage) and MIT components (OpenDJI lineage), and carries one
+open AGPL question (the daemon's calm stage) — see `THIRD-PARTY.md` for the
+component-by-component breakdown and the maintainer decision on the combined bundle.

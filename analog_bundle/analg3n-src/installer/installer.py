@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-AnalG3N — One-Click Permanent Analog FPV & QoL Installer (v9.1)
-https://codeberg.org/yi5/AnalG3N (based on OpenDJI, MIT License)
+OpenGoggles — One-Click Permanent Analog FPV & QoL Installer (v9.1)
+Based on AnalG3N (https://codeberg.org/yi5/AnalG3N, GPL-3.0-or-later) / OpenDJI (MIT)
 for DJI Goggles 3 (e3t_zv902, Firmware 01.00.1600 / 10.00.67.17).
 
 Features:
@@ -16,7 +16,7 @@ Features:
      two-domain path as tools/root/vendor_push.py) with no manual steps. Remounts
      /vendor back to ro and aborts only if neither domain can write.
   5. Upgrades or freshly installs the complete permanent /vendor/odji v9.1
-     AnalG3N Analog FPV & QoL stack (zero /system writes, zero proprietary DJI blobs shipped):
+     OpenGoggles Analog FPV & QoL stack (zero /system writes, zero proprietary DJI blobs shipped):
        - Full local + on-device backup of stock /vendor/lib64/gps.default.so
        - Surgical 18-byte DT_NEEDED patch (libandroid_net.so -> /vendor/odji/b.so)
        - Live dlopen() + HMI pre-flight verification BEFORE touching gps.default.so
@@ -119,8 +119,8 @@ def fail(msg: str) -> None:
 
 def banner() -> None:
     print(c("36;1", "=" * 68))
-    print(c("36;1", "   AnalG3N — DJI Goggles 3 Analog FPV & QoL Installer (v9.1)"))
-    print(c("36;1", "   https://codeberg.org/yi5/AnalG3N | Based on OpenDJI | RX-Only"))
+    print(c("36;1", "   OpenGoggles — DJI Goggles 3 Analog FPV & QoL Installer (v9.1)"))
+    print(c("36;1", "   Based on AnalG3N (codeberg.org/yi5/AnalG3N) / OpenDJI | RX-Only"))
     print(c("36;1", "=" * 68))
     print()
 
@@ -182,8 +182,62 @@ def find_adb() -> str | None:
     return None
 
 
+_PROC_BITS = 64 if sys.maxsize > 2 ** 32 else 32
+
+
+def _dll_bits(path: str) -> int | None:
+    """PE machine word -> 32 or 64, or None if not a readable PE."""
+    try:
+        with open(path, "rb") as fh:
+            hdr = fh.read(1024)
+        if len(hdr) < 0x40 or hdr[:2] != b"MZ":
+            return None
+        e_lfanew = int.from_bytes(hdr[0x3C:0x40], "little")
+        if e_lfanew + 6 > len(hdr):
+            return None
+        machine = int.from_bytes(hdr[e_lfanew + 4:e_lfanew + 6], "little")
+        return {0x8664: 64, 0x014C: 32}.get(machine)
+    except OSError:
+        return None
+
+
+def _find_libusb0_dll() -> str | None:
+    """libusb0.dll whose bitness matches this Python process. The goggles' DUML
+    interfaces (MI_03-07) are bound by libusb-win32 (Zadig / DJI Assistant), which
+    the libusb-1.0 backend cannot reach on Windows; the bundled app/libusb0.dll is
+    the proven user lib. Then DJI Assistant's own copy."""
+    candidates = [
+        str(ROOT.parent.parent.parent / "app" / "libusb0.dll"),
+        str(Path.cwd() / "app" / "libusb0.dll"),
+        str(Path.cwd() / "libusb0.dll"),
+    ]
+    try:
+        import glob
+        candidates += glob.glob(r"C:\Program Files (x86)\DJI Product\*\DJIEngine\libusb0.dll")
+        candidates += glob.glob(r"C:\Program Files\DJI Product\*\DJIEngine\libusb0.dll")
+    except Exception:
+        pass
+    for cand in candidates:
+        if os.path.isfile(cand) and _dll_bits(cand) == _PROC_BITS:
+            return cand
+    return None
+
+
 def get_usb_backend():
-    """Return a PyUSB libusb1 backend, auto-discovering Homebrew libusb on macOS."""
+    """Return a PyUSB backend. On Windows prefer libusb0 (libusb-win32): that is
+    what Zadig / DJI Assistant bind the goggles' DUML interfaces to, and the
+    libusb-1.0 backend cannot reach them. Fall back to libusb-1.0 (WinUSB case,
+    macOS/Linux Homebrew auto-discovery)."""
+    if platform.system() == "Windows":
+        try:
+            import usb.backend.libusb0 as lb0
+            dll = _find_libusb0_dll()
+            if dll:
+                be = lb0.get_backend(find_library=lambda _name, p=dll: p)
+                if be is not None:
+                    return be
+        except Exception:
+            pass
     try:
         import usb.backend.libusb1 as libusb1
     except ImportError:
@@ -573,7 +627,7 @@ REQUIRED_PAYLOAD = [
 
 
 def verify_local_payload() -> dict[str, str]:
-    info("Verifying local v9.1 AnalG3N installer payload...")
+    info("Verifying local v9.1 OpenGoggles installer payload...")
     hashes: dict[str, str] = {}
     for rel in REQUIRED_PAYLOAD:
         p = PAYLOAD_DIR / rel
@@ -947,7 +1001,7 @@ def run_install(
     # dji_services domain can read it (it cannot read /data/local/tmp shell_data_file),
     # so the same staging dir works whichever domain performs the /vendor write.
     stage = "/data/dji/odji_install_stage"
-    info("Pushing AnalG3N v9.1 files to temporary staging folder on the goggles...")
+    info("Pushing OpenGoggles v9.1 files to temporary staging folder on the goggles...")
     adb.shell(f"mkdir -p /data/dji; rm -rf {stage} && mkdir -p {stage}/mods {stage}/themes {stage}/bg /data/local/tmp/odji_backup")
 
     for rel in REQUIRED_PAYLOAD:
@@ -968,7 +1022,7 @@ def run_install(
     ok("All files staged on the goggles.")
 
     # Phase 1: Install /vendor/odji/* (WITHOUT touching /vendor/lib64/gps.default.so yet!)
-    info("Installing /vendor/odji/ (AnalG3N v9.1 low-latency stack + QoL mods + wallpapers + boot hook)...")
+    info("Installing /vendor/odji/ (OpenGoggles v9.1 low-latency stack + QoL mods + wallpapers + boot hook)...")
     # One command per line (no `\` continuations): vendor_write joins these with
     # ` && ` when the dji_services RCE performs the write. chcon is `|| true`
     # because files created by dji_services already inherit the vendor_file label.
@@ -1056,7 +1110,8 @@ mv -f /vendor/lib64/gps.default.so.new /vendor/lib64/gps.default.so""", keep_ro=
         "for f in /data/local/tmp/odji/bg/*.jpg; do "
         "  [ -f \"$f\" ] || continue; "
         "  case \"$(basename \"$f\")\" in "
-        "    analg3n_*) ;; "
+        "    og_*) ;; "
+        "    analg3n_carbon.jpg|analg3n_horizon.jpg|analg3n_night_grid.jpg|analg3n_obsidian.jpg|analg3n_radar.jpg|analg3n_topo.jpg|analg3n_topo_clean.jpg) rm -f \"$f\" ;; "
         "    *_topo.jpg|*_topo_clean.jpg|*_obsidian.jpg|*_radar.jpg|*_night_grid.jpg|*_carbon.jpg|*_horizon.jpg) rm -f \"$f\" ;; "
         "  esac; "
         "done; "
@@ -1087,11 +1142,12 @@ mv -f /vendor/lib64/gps.default.so.new /vendor/lib64/gps.default.so""", keep_ro=
 
     print()
     print(c("32;1", "=" * 68))
-    print(c("32;1", "  DONE! AnalG3N (v9.1, based on OpenDJI) is installed!"))
+    print(c("32;1", "  DONE! OpenGoggles (v9.1, based on AnalG3N / OpenDJI) is installed!"))
     print(c("32;1", "=" * 68))
     print("  In-goggles usage (no PC required):")
-    print("    1. Power on normally (boots 100% into stock DJI O4 with QoL active)")
-    print("    2. Hold 5D Stick UP (~0.6 s) to open the AnalG3N Cascade Menu")
+    print("    1. Power on normally (QoL active; stock DJI O4, or straight into")
+    print("       Analog on the saved channel if analog mode was remembered)")
+    print("    2. Hold 5D Stick UP (~0.6 s) to open the OpenGoggles Cascade Menu")
     print("       (Analog FPV + DVR, Audio Volume & Sound Packs, Night Tint,")
     print("        OLED Wallpapers, 15 s O4 Cam Cal Auto-Hide, Safe Log Cleaner)")
     print("    3. Or open Status -> Switch Aircraft -> 'Analog FPV'")
@@ -1367,7 +1423,7 @@ def run_status(adb: Adb) -> None:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="AnalG3N Permanent Analog FPV & QoL Installer (v9.1)")
+    ap = argparse.ArgumentParser(description="OpenGoggles Permanent Analog FPV & QoL Installer (v9.1)")
     ap.add_argument("--dry-run", action="store_true", help="Verify device & create backup only, write nothing to /vendor")
     ap.add_argument("--uninstall", action="store_true", help="Remove /vendor/odji and restore stock /vendor")
     ap.add_argument("--reinstall", action="store_true", help="Cleanly reinstall / repair v9.1 (files, SELinux, crash guard)")

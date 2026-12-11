@@ -122,6 +122,12 @@ but that file carries its own SPDX MIT banner (c) 2026 LAP87 and contributors
 question in this section concerns only the calm/field_calm functions. The
 replay harness `pkph_analyze.c` is original to this project.
 
+Legacy note (2026-12-10): this paragraph describes the pre-adoption menu. The menu
+the installer ships today is the reskinned AnalG3N `analog-menu` mod
+(GPL-3.0-or-later — see the OpenGoggles reskin section below); the
+`analog_bundle/mods/` and `mods-src/` trees are kept as the original MIT-era
+sources.
+
 The OpenGoggles menu (`analog_bundle/mods/mod_opengoggles.so`) and the
 `analog-menu` mod framework it builds on are derived from OpenDJI's
 `analog-menu` mod; the OpenGoggles redesign, layout, navigation and themes
@@ -196,6 +202,47 @@ the 01.00.1600 class); the maintainer confirmed 1600 to the user on
 operation; rollback remains this project's own `analog_bundle/s2_ap_hook.bin`
 + `bringup_on.sh`, and AnalG3N's `s2_rf_switch.sh revert` hardware-resets
 the modem RAM as a second recovery path.
+
+## OpenGoggles reskin of the vendored AnalG3N tree (2026-12-10)
+
+The user-facing brand of this bundle is **OpenGoggles**. The reskin is a text-and-asset
+layer over the vendored AnalG3N tree (upstream commit `2365b05`); every modified file
+stays an AnalG3N derivative and ships GPL-3.0-or-later. This section is the documented
+deviation from the byte-faithful policy above: the upstream tree remains at `2365b05`
+and all reskin changes are committed in this repo.
+
+Device-facing paths are deliberately unchanged (`/vendor/odji`, `/data/local/tmp/odji`,
+`b.so`, `libodji_loader.so`, `mod_analog_menu.so`, `analog.conf`, …) because compiled
+binaries and the boot hook reference them. Only user-visible strings, wallpaper file
+names and recording paths moved:
+
+- **Menu** (`analog_bundle/analg3n-src/mods/mods/analog-menu/analog_menu.c`): brand
+  strings (about, telemetry row, rail wordmark, beep toast, worker logs), default
+  wallpaper `og_topo.jpg`, and a settings-validate wallpaper heal (missing home/idle
+  background falls back to the default / stock).
+- **sdr-view** (`.../mods/mods/sdr-view/sdr_view.c`): popup title "OpenGoggles ANALOG
+  SOURCE".
+- **Daemon** (`.../sdr/s2_sdr_daemon.c`): DVR recording dir `DCIM/AnalG3N` →
+  `DCIM/OpenGoggles` (clip filename prefix included). Two behavior fixes ride in the
+  same build: `persist_analog_channel()` writes the last found band/channel/frequency
+  into `analog.conf` after a scan/search so reboots restore the saved channel without
+  re-searching, and the command-queue drain fix (the search flush now advances the
+  read offset to EOF instead of reading the backlog; the old code could push the
+  offset past EOF, trip the rotation reset and replay the whole command file).
+- **Boot script** (`.../sdr/odji_boot.sh` = `installer/payload/odji_boot.sh`):
+  OpenGoggles header, default wallpaper `og_topo.jpg`, a boot-time auto-launch step
+  (queues `set-mode analog` when `mode=1` and `startup=1` are remembered), and legacy
+  wallpaper cleanup that removes superseded `analg3n_*.jpg` while keeping `og_*` and
+  user images.
+- **Wallpapers**: `analg3n_*.jpg` renamed to `og_*.jpg` in the menu tree and
+  `installer/payload/bg/` (`build_payload.sh` copies from the menu tree).
+
+All bundled binaries were rebuilt from the modified tree with the documented commands
+(NDK r27 clang for the aarch64 engine and mods) and are verified by the installer at
+install time: `mod_analog_menu.so` md5 `a26216e17542791269c5f09c2971c8de` (116,336 B),
+`mod_sdr_view.so` md5 `c5324278788cd4607dfce742c228947c` (66,808 B), `s2_sdr_daemon`
+md5 `7fa88d6b524959f034d5902037f6d35e` (340,824 B), `odji_boot.sh` md5
+`9366ef7c1091470a92383231dbc674ce`.
 
 ## Original to this project (MIT, this repo)
 

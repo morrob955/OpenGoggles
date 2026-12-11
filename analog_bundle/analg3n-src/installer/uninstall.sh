@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# AnalG3N — Uninstall / Reinstall / Emergency Backup Restore
-# https://codeberg.org/yi5/AnalG3N (based on OpenDJI)
+# OpenGoggles — Uninstall / Reinstall / Emergency Backup Restore
+# Based on AnalG3N (https://codeberg.org/yi5/AnalG3N, GPL-3.0-or-later); AnalG3N based on OpenDJI
 # Without arguments: opens interactive menu ([1] Uninstall, [2] Reinstall/Repair, [3] Backup-Restore, [4] Status).
 # With explicit flags (e.g. --yes, --dry-run, --reinstall, --restore-backup): forwards cleanly.
 cd "$(dirname "$0")"
