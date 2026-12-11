@@ -107,20 +107,23 @@ demod re-init, so a restart never loses calibration):
 | `set-auto-level 0/1` | Toggle fast auto-exposure (ships on) |
 | `set-fullfield 0/1` | Full-field vs slice TBC path (ships full-field) |
 
-Measured pipeline stages on the unit (daemon perf line, NTSC full-field):
+Measured pipeline stages on the unit (daemon perf lines, NTSC full-field, flight
+window 2026-12-11):
 
-- modem USB epoch streaming: ~70-100 ms per 4-field epoch (~68 ms of video) — this
-  paces the whole chain;
-- decode: 11-21 ms per field, render 1-5 ms;
-- output cadence: ~37-53 fps against the 59.94 field rate;
+- modem USB transport (pk route): ~30 ms chunks with zero sample loss in clean RF
+  windows — transport is not the bottleneck;
+- decode: mean 11.7 ms per field; 116 of 508 fields ran past the 16.7 ms NTSC slot
+  (max 25 ms); render 1-5 ms;
+- output cadence: fps swings 23-65 (median 51) against the 59.94 field rate — the
+  swing, not the mean, is what gets felt;
 - view blit + shm-to-OLED: 6-18 ms; OLED analog timing: 100 Hz genlock (scan-out 0-10 ms).
 
 End to end that puts the goggles side at ~40-60 ms typical; add the analog
 camera/VTX front-end (~15-30 ms, not measurable from this side) and the whole
 chain lands around ~60-90 ms versus ~25-40 ms for pure analog goggles. The mean is
-tolerable; the *swing* is not - decode spikes past the field period make the delay
-breathe, which is what reads as lag in flight. Bounding that swing is the active
-work item.
+tolerable; the *swing* is not — decode spikes past the field period make the delay
+breathe, which is what reads as lag and judder in flight. Bounding that swing
+(steady output cadence, paced queue) is the active work item.
 
 **Known limitation:** at full-field cost above the 16.7 ms NTSC field period the
 renderer snaps to the latest field and skips the occasional one, which reads as
