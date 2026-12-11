@@ -368,8 +368,18 @@ int duss_hal_display_push_frame(void *display_handle, int plane_id,
      * rate -> visible analog/digital interleave flicker. Present the analog surface. */
     void *present_buf = frame_buf;
     if (__atomic_load_n(&g_analog_present_hook, __ATOMIC_ACQUIRE)) {
+        /* The sdr pre-push records the surface VADDR it blitted into; stock push wants
+         * its own frame_buf handle, so map vaddr -> frame_buf through our surface table. */
         void *bs = __atomic_load_n(&g_sdr_blit_surf, __ATOMIC_ACQUIRE);
-        present_buf = bs ? bs : g_analog_last;
+        present_buf = g_analog_last;
+        if (bs) {
+            for (int k = 0; k < g_buf_map_cnt; k++) {
+                if (g_buf_map[k].vaddr == bs && g_buf_map[k].frame_buf) {
+                    present_buf = g_buf_map[k].frame_buf;
+                    break;
+                }
+            }
+        }
     }
     dh_mirror_capture_locked(DH_FLAG_LIVE_PUSH);
     int rc = dh_forward(g_real, display_handle, plane_id, present_buf, &g_pushes);
