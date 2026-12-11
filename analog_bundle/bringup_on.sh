@@ -281,7 +281,7 @@ cleanup
 CATPID=""
 
 # ---------- phase 8: hooked AP enumeration + agent restore ----------
-NODE=$(wait_node 2ca3 1020 32) || fail "hooked AP never enumerated 2ca3:1020 (see LK boot tail above)"
+NODE=$(wait_node 2ca3 1020 80) || fail "hooked AP never enumerated 2ca3:1020 (see LK boot tail above)"
 log "hooked AP enumerated at $NODE"
 sleep 0.5
 "$CTL" ping > "$ODJI/ping_pre.txt" 2>&1
@@ -337,7 +337,7 @@ if [ -x "$DAEMON" ]; then
   case "$SFREQ" in ''|*[!0-9]*) SFREQ="5584" ;; esac
   case "$SSTD" in ''|*[!0-9]*) SSTD="" ;; esac
   case "$SANT" in ''|*[!0-9]*) SANT="1" ;; esac    # 1 = ANT2 (0x04)
-  case "$SROUTE" in ''|*[!0-9]*) SROUTE="2" ;; esac # 2 = AP8 (on-die FM demod)
+  case "$SROUTE" in ''|*[!0-9]*) SROUTE="pk" ;; esac # pk = shipped hook-side packer transport (AP8 spins dead on hook v2; same reason the device-side bringup patch appends 'set-route pk')
   {
     printf 'set-antenna %s\n' "$SANT"
     printf 'set-route %s\n' "$SROUTE"
