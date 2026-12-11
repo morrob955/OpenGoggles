@@ -4,6 +4,16 @@
 
 Built by **Sluggy** — ☕ [buymeacoffee.com/sluggy](https://buymeacoffee.com/sluggy)
 
+![Goggles 3 GUI installer](docs/screenshot-gui.png)
+
+![OpenGoggles menu](docs/screenshot-channels.png)
+
+![Analog FPV decoded live from a 5.8 GHz VTX](docs/screenshot-analog-video.png)
+
+*Left: the one-click Windows GUI. Middle: the OpenGoggles cascade menu on the goggles.
+Right: the analog feed decoded in-flight from a 5.8 GHz VTX pointed at a test-pattern
+monitor (OSD included).*
+
 ## Quick start
 
 **Before you start:** a Windows PC with Python 3.9+, a USB-C cable, DJI Assistant 2
@@ -78,14 +88,46 @@ The analog hook and staged modem images are built and verified against
 rooting and points you at DJI Assistant 2 to update first (or pass `--skip-fw-check`
 at your own risk).
 
+## Picture quality, tuning and latency
+
+The demodulator ships with a fast **auto-exposure (auto-level)**: luma percentiles of
+the last rendered slice re-anchor black/white, so flying from a bright area into a
+dim one converges in a couple of fields (~30-60 ms) instead of waiting for the
+camera's own AE. Full-range sources pass through untouched, and noise-floor frames
+hold gain so snow never pumps. Live tuning knobs ride `analog.cmd` and persist in
+`/data/local/tmp/odji/analog-tune.conf` (replayed at daemon start and after every
+demod re-init, so a restart never loses calibration):
+
+| Command | Effect |
+|---|---|
+| `set-chroma-vsign -1` | Flip V (R-Y) polarity for VTX chains that invert it vs standard NTSC |
+| `set-chroma-gain N` | Chroma gain, 0.1x steps |
+| `set-chroma-rot D` | Chroma reference axis rotation, degrees |
+| `set-chroma-lpf F` | Chroma LPF cutoff, MHz (ships bypassed) |
+| `set-auto-level 0/1` | Toggle fast auto-exposure (ships on) |
+| `set-fullfield 0/1` | Full-field vs slice TBC path (ships full-field) |
+
+Measured pipeline stages on the unit (daemon perf line, NTSC full-field):
+
+- modem USB epoch streaming: ~70-100 ms per 4-field epoch (~68 ms of video) — this
+  paces the whole chain;
+- decode: 11-21 ms per field, render 1-5 ms;
+- output cadence: ~37-53 fps against the 59.94 field rate.
+
+**Known limitation:** at full-field cost above the 16.7 ms NTSC field period the
+renderer snaps to the latest field and skips the occasional one, which reads as
+slight choppiness in fast motion. The beam-racing slice path would spread the cost
+but is not reliable on this firmware yet; full-field ships as the stable choice.
+
 ## Repo layout
 
 | Path | Purpose |
 |---|---|
 | `Start OpenGoggles.bat` | Windows one-click launcher |
 | `analog_bundle/analg3n-src/` | The shipped stack: vendored AnalG3N tree (`sdr/`, `mods/`, `installer/` + `payload/`) |
+| `analog_bundle/analg3n-src/installer/payload/` | The exact package the GUI and `installer.py` put on the goggles |
 | `analog_bundle/` (top level) | Original MIT-era tooling: old daemon/hook binaries, `bringup_on.sh`, `observer.sh`, themes |
-| `app/` | Helper tools: `enable_adb.py` (DUML session root), `libusb0.dll`, legacy GUI |
+| `app/` | The GUI (`goggles_gui.py`): one-click root + analog install; the analog button delegates to the v1 installer so GUI and CLI never drift |
 | `docs/` | Screenshots |
 
 ## Credits
@@ -102,7 +144,8 @@ builds on OpenDJI's Sparrow2 SDR stack and on-device UI mod framework; every
 OpenDJI-derived component is itemized in `THIRD-PARTY.md`.
 
 **Original to this repo:** the Windows one-click launcher, the `enable_adb.py` DUML
-tool, the on-device observer/replay rig, and the legacy GUI flow under `app/`.
+tool, the on-device observer/replay rig, the fast auto-exposure demod work, and the
+Windows GUI under `app/` (root + analog install wiring on top of the v1 installer).
 
 ## License
 

@@ -9,37 +9,33 @@ does no rooting itself.
 
 What the install button does (one click, no PC-side orchestration scripts):
   1. waits for adb, flips SELinux permissive (guarded devmem, idempotent)
-  2. pushes the analog runtime: die_probe, s2_usb3_ctl, the M7 modem hook,
-     the SDR daemon and the on-device bring-up script
-  3. runs /data/local/tmp/odji/bringup_on.sh ON THE GOGGLES — the same
-     device-side script the boot hook uses — so the PC path and the boot path
-     share one source of truth (skipped when the hook is already up)
-  4. pushes the OpenGoggles mods + themes and restarts the stock UI under
-     LD_PRELOAD (with a stock fallback check)
-  5. (re)deploys the full persist.sh payload and arms the boot autostart
-     marker so every future boot re-hooks and re-opens the menu with no PC
-  6. verifies: daemon alive, UI alive, menu flag set
+  2. runs the v1 installer (analog_bundle/analg3n-src/installer/installer.py
+     --yes) against the rooted goggles: that is the single source of truth for
+     the shipped package — payload verification, stock backups, /vendor/odji
+     payload (daemon, M7 hooks, rf-switch, boot launcher, the eight UI mods,
+     themes, wallpapers), the gps.default.so boot hook, the volatile RF
+     bring-up and the modded UI relaunch all live in installer.py, so the GUI
+     and the command line can never drift apart
+  3. verifies: daemon alive, modded UI alive, menu mod present, boot hook armed
+
+Uninstall delegates to installer.py --uninstall and additionally sweeps the
+loose /data/local/tmp files and boot-trigger files left by older installs.
 
 Everything the modem side does is RAM-volatile; a power cycle restores stock
 and the boot hook brings it back. Nothing here writes to modem flash.
 
-Artifact resolution: each artifact is looked up under GogglesRoot/analog_bundle/
-first (the redistribution bundle layout), then under the parent dev tree
-(../OpenDJI/sdr/..., ../analog_build/..., ../analog_run/...). pieces() reports
-what is missing so the GUI can explain a not-ready state instead of failing.
+Artifact presence: pieces() checks the v1 payload tree under
+analog_bundle/analg3n-src/installer/payload so the GUI can explain a
+not-ready state instead of failing.
 """
 import os
 import subprocess
-import tempfile
 
 BASE = os.path.dirname(os.path.abspath(__file__))      # .../GogglesRoot
 PARENT = os.path.dirname(BASE)                          # .../DJI Stuff
 
 ON_DEVICE_DIR = "/data/local/tmp/odji"
 BUNDLE = os.path.join(BASE, "analog_bundle")
-
-# Stock upgrade_test saved-command trigger, identical to the root installer.
-ARMED_CMD = "/system/bin/sh /cache/upgrade_test/persist.sh # upgrade_test"
 
 # The M7 hook and the staged modem images are built/verified against fw
 # v01.00.1600, whose ro.build.version.incremental is 38460 (see
@@ -53,58 +49,37 @@ def firmware_info(adb):
     inc = _sh(adb, "getprop ro.build.version.incremental")
     return {"build": inc, "ok": inc == FW_BUILD, "label": FW_LABEL}
 
-# key, on-device destination, chmod, candidate relative paths (bundle first).
-ARTIFACTS = [
-    ("die_probe",   "/data/local/tmp/die_probe",          "755",
-     ["analog_bundle/die_probe", "OpenDJI/sdr/die-usb/die_probe"]),
-    ("usb3ctl",     "/data/local/tmp/s2_usb3_ctl",        "755",
-     ["analog_bundle/s2_usb3_ctl", "OpenDJI/sdr/s2_usb3_ctl"]),
-    ("hook",        "/data/local/tmp/s2_ap_hook.bin",     "644",
-     ["analog_bundle/s2_ap_hook.bin", "analog_run/s2_ap_hook_g3.bin"]),
-    ("daemon",      "/data/local/tmp/s2_sdr_daemon",     "755",
-     ["analog_bundle/s2_sdr_daemon", "analog_build/daemon/s2_sdr_daemon.ns"]),
-    ("bringup",     ON_DEVICE_DIR + "/bringup_on.sh",    "755",
-     ["analog_bundle/bringup_on.sh", "analog_run/bringup_on.sh"]),
-    ("loader",      ON_DEVICE_DIR + "/libodji_loader.so", "644",
-     ["analog_bundle/mods/libodji_loader.so",
-      "analog_build/mods/build/libodji_loader.so"]),
-    ("display_hook", ON_DEVICE_DIR + "/mods/mod_display_hook.so", "644",
-     ["analog_bundle/mods/mod_display_hook.so",
-      "analog_build/mods/build/mod_display_hook.so"]),
-    ("input_guard", ON_DEVICE_DIR + "/mods/mod_input_guard.so", "644",
-     ["analog_bundle/mods/mod_input_guard.so",
-      "analog_build/mods/build/mod_input_guard.so"]),
-    ("sdr_view",    ON_DEVICE_DIR + "/mods/mod_sdr_view.so", "644",
-     ["analog_bundle/mods/mod_sdr_view.so",
-      "analog_build/mods/build/mod_sdr_view.so"]),
-    ("opengoggles", ON_DEVICE_DIR + "/mods/mod_opengoggles.so", "644",
-     ["analog_bundle/mods/mod_opengoggles.so",
-      "analog_build/mods/build/mod_opengoggles.so"]),
-]
+# The v1 installer is the single source of truth for the shipped package.
+INSTALLER_REL = "analog_bundle/analg3n-src/installer/installer.py"
+PAYLOAD_REL = "analog_bundle/analg3n-src/installer/payload"
 
-# Theme dirs shipped with the menu mod (pushed recursively).
-THEMES = ["dji-dark", "ember", "ice", "kestrel", "mono", "opengoggles",
-          "violet"]
-THEME_SRC = ["analog_bundle/themes",
-             "analog_build/mods/mods/analog-menu/themes"]
+# Mirrors installer.py REQUIRED_PAYLOAD (presence gate only; the installer
+# re-verifies sizes/hashes itself when it runs).
+PAYLOAD_REQUIRED = [
+    "s2_ap_hook_g3.bin", "s2_ap_hook.bin", "s2_sdr_daemon", "s2_usb3_ctl",
+    "die_probe", "b.so", "libodji_loader.so", "s2_rf_switch.sh",
+    "odji_boot.sh", "uninstall.sh", "test_dlopen_gps",
+    "mods/mod_display_hook.so", "mods/mod_input_guard.so",
+    "mods/mod_analog_menu.so", "mods/mod_sdr_view.so",
+    "mods/mod_switch_aircraft.so", "mods/mod_sounds.so",
+    "mods/mod_background.so", "mods/mod_cal_hide.so",
+]
 
 STEP_TITLES = [
     "Check goggles + firmware",
     "Unlock SELinux",
-    "Push analog runtime",
-    "Bring up Sparrow2 hook",
-    "Install OpenGoggles menu + UI",
-    "Arm boot persistence",
+    "Run v1 installer (payload + RF + UI + boot)",
+    "Analog runtime",
+    "OpenGoggles menu + UI",
+    "Boot persistence",
     "Verify analog stack",
 ]
 
 UNROOT_STEP_TITLES = [
     "Check connection",
-    "Stop analog + restore stock agent",
-    "Stop modded UI",
-    "Remove analog files",
+    "Run v1 uninstaller (payload + stock restore)",
+    "Sweep legacy files",
     "Restore stock UI",
-    "Remove boot persistence",
     "Verify stock state",
 ]
 
@@ -126,33 +101,23 @@ def _wait_adb(adb, log, timeout=90):
     return False
 
 
-def _resolve(cands):
-    for rel in cands:
-        p = os.path.join(PARENT, rel)
-        if os.path.exists(p):
-            return p
-    return None
+def _installer_path():
+    return os.path.join(PARENT, *INSTALLER_REL.split("/"))
 
 
-def resolve(key):
-    for k, _dst, _mode, cands in ARTIFACTS:
-        if k == key:
-            return _resolve(cands)
-    return None
-
-
-def theme_src_dir():
-    for rel in THEME_SRC:
-        p = os.path.join(PARENT, rel)
-        if os.path.isdir(p):
-            return p
-    return None
+def _payload_dir():
+    return os.path.join(PARENT, *PAYLOAD_REL.split("/"))
 
 
 def pieces():
-    """Presence map of every artifact the install needs."""
-    out = {k: (_resolve(c) is not None) for k, _d, _m, c in ARTIFACTS}
-    out["themes"] = theme_src_dir() is not None
+    """Presence map of everything the v1 install needs: the installer itself
+    plus every payload file (the GUI gate only; installer.py re-verifies)."""
+    out = {"installer": os.path.exists(_installer_path())}
+    pay = _payload_dir()
+    for rel in PAYLOAD_REQUIRED:
+        out[rel] = os.path.exists(os.path.join(pay, *rel.split("/")))
+    out["themes"] = os.path.isdir(os.path.join(pay, "themes"))
+    out["bg"] = os.path.isdir(os.path.join(pay, "bg"))
     return out
 
 
@@ -174,14 +139,18 @@ def _sh(adb, cmd, timeout=30):
 
 
 def device_state(adb):
-    """Live on-device analog state over adb (one shell round-trip)."""
+    """Live on-device analog state over adb (one shell round-trip).
+    A = v1 boot persistence: gps.default.so DT_NEEDED-patched to load
+    /vendor/odji/b.so (the legacy hook-autostart marker is gone)."""
     d = ON_DEVICE_DIR
     out = _sh(adb,
               "echo D:$(pidof s2_sdr_daemon); "
               "echo O:$([ -f %s/analog-on ] && echo 1); "
-              "echo A:$([ -f %s/hook-autostart ] && echo 1); "
-              "echo M:$([ -f %s/mods/mod_opengoggles.so ] && echo 1); "
-              "echo U:$(pidof dji_glasses)" % (d, d, d))
+              "echo A:$(grep -q '/vendor/odji/b.so' "
+              "/vendor/lib64/gps.default.so 2>/dev/null && echo 1); "
+              "echo M:$([ -f /vendor/odji/mods/mod_analog_menu.so ] "
+              "&& echo 1); "
+              "echo U:$(pidof dji_glasses)" % d)
     st = {"daemon": "", "analog_on": False, "autostart": False,
           "mods": False, "ui": ""}
     for line in out.splitlines():
@@ -199,40 +168,60 @@ def device_state(adb):
     return st
 
 
-def _push(adb, src, dst, log):
-    r = subprocess.run([adb, "push", src, dst],
-                       capture_output=True, text=True, timeout=120)
-    if r.returncode != 0:
-        log("push failed %s: %s" % (src, (r.stderr or r.stdout).strip()[:160]))
-        return False
-    return True
-
-
-def _arm_trigger(adb, log):
-    """(Re-)write the stock upgrade_test saved-command trigger files so the
-    next boot runs persist.sh. The loader deletes the block file after
-    system() returns; persist.sh re-arms it from a delayed subshell."""
-    cmd_bytes = ARMED_CMD.encode()
-    tag = "upgrade_tag:client_saved_cmd_size\nvalue:0x%x\n" % len(cmd_bytes)
-    tmp = os.path.join(tempfile.gettempdir(), "g3_analog_arm")
-    os.makedirs(tmp, exist_ok=True)
-    p_tag = os.path.join(tmp, "upgrade_info")
-    p_blk = os.path.join(tmp, "UP_INFO_BLK_UP_TEST_SAVED_CMD")
-    with open(p_tag, "w", newline="\n") as f:
-        f.write(tag)
-    with open(p_blk, "wb") as f:
-        f.write(cmd_bytes)
-    ok = True
-    for src, dst in ((p_tag, "/cache/upgrade_test/upgrade_info"),
-                     (p_blk, "/cache/upgrade_test/UP_INFO_BLK_UP_TEST_SAVED_CMD")):
-        if not _push(adb, src, dst, log):
-            ok = False
-    return ok
+def _run_installer(adb, extra_args, log, timeout=900):
+    """Run installer.py --yes [extra_args] with the GUI's adb directory on
+    PATH (the installer discovers adb via shutil.which). Streams every output
+    line into the GUI log. Returns the process return code."""
+    import sys
+    import time
+    env = dict(os.environ)
+    adb_dir = os.path.dirname(adb)
+    if adb_dir:
+        env["PATH"] = adb_dir + os.pathsep + env.get("PATH", "")
+    py = sys.executable or "python3"
+    cmd = [py, "-u", _installer_path(), "--yes"] + list(extra_args)
+    log("running: %s" % " ".join(cmd))
+    deadline = time.time() + timeout
+    try:
+        proc = subprocess.Popen(cmd, cwd=os.path.dirname(_installer_path()),
+                                stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT,
+                                text=True, encoding="utf-8", errors="replace",
+                                bufsize=1, env=env)
+    except Exception as e:
+        log("installer launch failed: %s" % e)
+        return 127
+    while True:
+        if time.time() > deadline:
+            proc.kill()
+            log("installer timed out after %d s - killed" % timeout)
+            return 124
+        line = proc.stdout.readline()
+        if not line:
+            if proc.poll() is not None:
+                break
+            time.sleep(0.05)
+            continue
+        line = line.rstrip("\r\n")
+        if line.strip():
+            log(line)
+        if proc.poll() is not None:
+            # Drain whatever is left in the pipe after the last newline.
+            rest = proc.stdout.read()
+            for l in rest.splitlines():
+                if l.strip():
+                    log(l)
+            break
+    return proc.wait()
 
 
 def install(adb, log, step, done, force=False, persist_sh=None):
-    """Run the whole analog install. Callbacks: log(msg), step(i, state, msg),
-    done(ok, msg). Runs in the caller's thread (GUI spawns it)."""
+    """Run the whole analog install by delegating to the v1 installer
+    (analog_bundle/analg3n-src/installer/installer.py) - the exact package
+    that ships in the payload tree. Callbacks: log(msg), step(i, state, msg),
+    done(ok, msg). Runs in the caller's thread (GUI spawns it).
+    force/persist_sh are legacy parameters kept for GUI compatibility: the v1
+    installer manages re-install and boot persistence (gps patch) itself."""
     import time
     try:
         # -- 0: connection ---------------------------------------------------
@@ -259,9 +248,10 @@ def install(adb, log, step, done, force=False, persist_sh=None):
 
         if not ready():
             miss = ", ".join(missing())
-            step(0, "fail", "Missing artifacts: " + miss)
-            done(False, "Analog artifacts are missing from the bundle: "
-                       + miss + ". Re-download the GogglesRoot package.")
+            step(0, "fail", "Missing payload: " + miss)
+            done(False, "The v1 installer payload is incomplete: " + miss
+                       + ". Restore analog_bundle/analg3n-src/installer/"
+                         "payload and try again.")
             return
 
         # -- 1: SELinux ------------------------------------------------------
@@ -277,125 +267,63 @@ def install(adb, log, step, done, force=False, persist_sh=None):
         step(1, "ok", "Permissive")
         log("SELinux: %s." % enforce)
 
-        # -- 2: runtime artifacts --------------------------------------------
-        step(2, "run", "Pushing analog runtime to the goggles...")
-        _sh(adb, "mkdir -p %s/mods %s/themes /data/local/tmp"
-             % (ON_DEVICE_DIR, ON_DEVICE_DIR))
-        for key, dst, mode, _c in ARTIFACTS:
-            src = resolve(key)
-            log("push %s -> %s" % (os.path.basename(src), dst))
-            if not _push(adb, src, dst, log):
-                step(2, "fail", "Push failed: " + key)
-                done(False, "Failed to push %s to the goggles." % key)
-                return
-        _sh(adb, "chmod 755 /data/local/tmp/die_probe /data/local/tmp/"
-                 "s2_usb3_ctl /data/local/tmp/s2_sdr_daemon "
-                 + ON_DEVICE_DIR + "/bringup_on.sh; chmod 644 "
-                 + ON_DEVICE_DIR + "/s2_ap_hook.bin "
-                 + ON_DEVICE_DIR + "/libodji_loader.so "
-                 + ON_DEVICE_DIR + "/mods/*.so")
-        tdir = theme_src_dir()
-        for th in THEMES:
-            src = os.path.join(tdir, th)
-            if os.path.isdir(src):
-                _push(adb, src, "%s/themes/%s" % (ON_DEVICE_DIR, th), log)
-        step(2, "ok", "Runtime installed")
-        log("Analog runtime + mods pushed.")
-
-        # -- 3: bring-up -----------------------------------------------------
-        st = device_state(adb)
-        if st["daemon"] and not force:
-            step(3, "ok", "Hook already up (daemon running)")
-            log("Sparrow2 hook already up (daemon pid %s) - skipping "
-                "bring-up; the boot hook handles it after a power cycle."
-                % st["daemon"])
-        else:
-            step(3, "run", "Bringing up the Sparrow2 hook (~1 min)...")
-            log("Running on-device bring-up (gpio reset + modem re-flash)...")
-            try:
-                r = subprocess.run(
-                    [adb, "shell",
-                     "/system/bin/sh %s/bringup_on.sh" % ON_DEVICE_DIR],
-                    capture_output=True, text=True, timeout=420)
-            except Exception as e:
-                r = None
-                log("bringup exception: %s" % e)
-            tail = _sh(adb, "tail -n 8 %s/bringup-on.log" % ON_DEVICE_DIR)
-            for line in tail.splitlines():
-                if line.strip():
-                    log("  bringup: " + line.strip())
-            ok = r is not None and r.returncode == 0 and "bring-up OK" in tail
-            if not ok:
-                step(3, "fail", "Bring-up failed")
-                done(False, "Modem bring-up failed. The goggles are safe: a "
-                            "power cycle restores stock. See the log above.")
-                return
-            step(3, "ok", "Hook up")
-            log("Bring-up OK; daemon + tune queued by bringup_on.sh.")
-
-        # -- 4: UI swap ------------------------------------------------------
-        step(4, "run", "Installing OpenGoggles UI + restarting...")
-        log("Restarting the stock UI under the mod loader...")
-        _sh(adb, "pid=$(pidof dji_glasses); setprop dji.glasses_service 0; "
-                 "[ -n \"$pid\" ] && kill $pid; "
-                 "i=0; while pidof dji_glasses >/dev/null && [ $i -lt 50 ]; "
-                 "do sleep 0.1; i=$((i+1)); done; "
-                 "pidof dji_glasses >/dev/null && { kill -9 "
-                 "$(pidof dji_glasses); sleep 1; }; true")
-        _sh(adb, "ODJI_MODS_DIR=%s/mods "
-                 "LD_PRELOAD=%s/libodji_loader.so:%s/mods/"
-                 "mod_display_hook.so:%s/mods/mod_input_guard.so "
-                 "setsid /system/bin/dji_glasses -g -f "
-                 ">>%s/odji-ui.log 2>&1 </dev/null &"
-                 % (ON_DEVICE_DIR, ON_DEVICE_DIR, ON_DEVICE_DIR,
-                    ON_DEVICE_DIR, ON_DEVICE_DIR))
-        time.sleep(6)
-        if not _sh(adb, "pidof dji_glasses"):
-            step(4, "fail", "Mod UI failed to start")
-            done(False, "The mod UI failed to start (see odji-ui.log on the "
-                       "goggles). Stock digital may need a power cycle.")
+        # -- 2: the v1 installer does everything else: payload verification,
+        #    stock backups, /vendor/odji install, RF bring-up, modded UI and
+        #    the gps patch boot hook. Its full output streams into this log.
+        step(2, "run", "Running v1 installer (~2-4 min)...")
+        rc = _run_installer(adb, [], log)
+        if rc != 0:
+            step(2, "fail", "Installer exited %d" % rc)
+            done(False, "The v1 installer failed (exit %d). The goggles are "
+                       "safe: a power cycle restores stock. See the log above."
+                       % rc)
             return
-        step(4, "ok", "OpenGoggles menu live")
-        log("OpenGoggles UI running.")
+        step(2, "ok", "Installer finished")
+        log("v1 installer completed.")
 
-        # -- 5: boot persistence ---------------------------------------------
-        step(5, "run", "Arming boot persistence...")
-        _sh(adb, "mkdir -p /cache/upgrade_test")
-        armed = (_sh(adb, "[ -f /cache/upgrade_test/UP_INFO_BLK_UP_TEST_SAVED_"
-                          "CMD ] && echo Y") == "Y" and
-                 _sh(adb, "[ -s /cache/upgrade_test/upgrade_info ] && echo Y")
-                 == "Y")
-        if persist_sh:
-            tmp = os.path.join(tempfile.gettempdir(), "g3_analog_persist.sh")
-            with open(tmp, "w", newline="\n") as f:
-                f.write(persist_sh)
-            if not _push(adb, tmp, "/cache/upgrade_test/persist.sh", log):
-                step(5, "fail", "persist.sh push failed")
-                done(False, "Failed to deploy persist.sh.")
-                return
-            _sh(adb, "chmod 755 /cache/upgrade_test/persist.sh")
-        if not armed:
-            log("Root trigger files missing - re-arming the boot trigger.")
-            if not _arm_trigger(adb, log):
-                step(5, "fail", "Trigger re-arm failed")
-                done(False, "Boot trigger files were missing and the re-arm "
-                            "failed. Click Root Goggles again.")
-                return
-        _sh(adb, "touch %s/hook-autostart" % ON_DEVICE_DIR)
-        _sh(adb, "sync")
-        step(5, "ok", "Boot hook armed")
-        log("Boot persistence: persist.sh + hook-autostart marker in place.")
+        # -- 3/4/5: confirm the installer's three outcomes on-device ---------
+        st = device_state(adb)
+        if st["daemon"]:
+            step(3, "ok", "Analog runtime up (daemon pid %s)" % st["daemon"])
+            log("Analog daemon running (pid %s)." % st["daemon"])
+        else:
+            step(3, "fail", "Daemon not running after install")
+            done(False, "The installer finished but the SDR daemon is not "
+                       "running. Check the log above; a power cycle restores "
+                       "stock.")
+            return
+
+        if st["mods"] and st["ui"]:
+            step(4, "ok", "OpenGoggles menu live")
+            log("Modded UI running with the analog menu.")
+        else:
+            step(4, "fail", "Modded UI not running")
+            done(False, "The installer finished but the modded UI is not "
+                       "running (mods=%s ui=%s). Power-cycle the goggles; "
+                       "the boot hook brings it back."
+                       % (st["mods"], st["ui"] or "none"))
+            return
+
+        if st["autostart"]:
+            step(5, "ok", "Boot hook armed (gps patch)")
+            log("Boot persistence: gps.default.so loads /vendor/odji/b.so.")
+        else:
+            step(5, "fail", "Boot hook not armed")
+            done(False, "The installer finished but the gps.default.so boot "
+                       "hook is not patched. Re-run the installer.")
+            return
 
         # -- 6: verify -------------------------------------------------------
         step(6, "run", "Verifying...")
         time.sleep(3)
         st = device_state(adb)
         _sh(adb, "touch %s/analog-on" % ON_DEVICE_DIR)
-        if not st["daemon"] or not st["ui"]:
+        if not st["daemon"] or not st["ui"] or not st["mods"]:
             step(6, "fail", "Verify failed")
             done(False, "Analog installed but verification failed "
-                       "(daemon=%s ui=%s). Check the log."
-                       % (st["daemon"] or "none", st["ui"] or "none"))
+                       "(daemon=%s ui=%s mods=%s). Check the log."
+                       % (st["daemon"] or "none", st["ui"] or "none",
+                          st["mods"]))
             return
         step(6, "ok", "Analog stack verified")
         done(True, "Analog FPV + OpenGoggles menu installed and running. "
@@ -407,18 +335,19 @@ def install(adb, log, step, done, force=False, persist_sh=None):
         done(False, "Unexpected error: %s" % e)
 
 
-# On-device paths the install created (everything under the odji dir plus the
-# loose tools in /data/local/tmp).
+# Leftovers from older (legacy) installs that the v1 uninstaller does not
+# know about: the loose tools it used to push, the state dir, and the files
+# the root flow wrote into the stock upgrade_test dir.
 def _unroot_paths():
     return [ON_DEVICE_DIR,
             "/data/local/tmp/die_probe",
             "/data/local/tmp/s2_usb3_ctl",
             "/data/local/tmp/s2_ap_hook.bin",
             "/data/local/tmp/s2_sdr_daemon",
-            "/data/local/tmp/s2_sdr_daemon.fix30"]
+            "/data/local/tmp/s2_sdr_daemon.fix30",
+            "/data/dji/odji_restore_stage"]
 
 
-# Payload files the root installer wrote into the stock upgrade_test dir.
 def _unroot_cache_paths():
     return ["/cache/upgrade_test/persist.sh",
             "/cache/upgrade_test/upgrade_info",
@@ -430,10 +359,11 @@ def _unroot_cache_paths():
 
 
 def unroot(adb, log, step, done):
-    """Undo the whole install: stop analog, delete every file the root and
-    analog installers wrote, put the stock UI back, and disarm the boot
-    trigger. The modem hook lives in RAM only, so the done message tells the
-    user to power-cycle for a fully clean stock state."""
+    """Undo the whole install: run installer.py --uninstall (removes
+    /vendor/odji, restores stock gps.default.so, reverts RF to stock digital
+    and brings the stock UI back), then sweep the legacy loose files older
+    installs left behind. The modem hook lives in RAM only, so the done
+    message tells the user to power-cycle for a fully clean stock state."""
     import time
     try:
         step(0, "run", "Looking for the goggles on adb...")
@@ -445,56 +375,53 @@ def unroot(adb, log, step, done):
         step(0, "ok", "Goggles reachable")
         log("Goggles reachable on adb.")
 
-        step(1, "run", "Stopping the analog daemon...")
-        _sh(adb, "pkill -x s2_sdr_daemon 2>/dev/null; "
-                 "rm -f %s/analog-on %s/sdr-canvas.bin %s/analog.cmd "
-                 "%s/analog.keycmd %s/analog-shot" % ((ON_DEVICE_DIR,) * 5))
-        # Restore the stock Sparrow2 agent so digital video works again.
-        _sh(adb, "setprop dji.sdrs_agent_service 1")
-        step(1, "ok", "Analog stopped")
-        log("Daemon stopped; stock SDR agent service restored.")
+        # -- 1: the v1 uninstaller -------------------------------------------
+        step(1, "run", "Running v1 uninstaller (~1 min)...")
+        rc = _run_installer(adb, ["--uninstall"], log)
+        if rc != 0:
+            step(1, "fail", "Uninstaller exited %d" % rc)
+            done(False, "The v1 uninstaller failed (exit %d). The goggles are "
+                       "safe: a power cycle restores stock. You can also run "
+                       "installer.py --recover from a command line." % rc)
+            return
+        step(1, "ok", "v1 stack removed")
+        log("v1 uninstaller completed.")
 
-        step(2, "run", "Stopping the modded UI...")
-        # Kill the UI BEFORE deleting files: while the mod loader is resident
-        # the mods keep writing odji/frames + odji/input-guard.state and would
-        # repopulate the directory right after the rm.
-        _sh(adb, "pid=$(pidof dji_glasses); setprop dji.glasses_service 0; "
-                 "[ -n \"$pid\" ] && kill $pid; "
-                 "i=0; while pidof dji_glasses >/dev/null && [ $i -lt 50 ]; "
-                 "do sleep 0.1; i=$((i+1)); done; "
-                 "pidof dji_glasses >/dev/null && { kill -9 "
-                 "$(pidof dji_glasses); sleep 1; }; true")
-        step(2, "ok", "UI stopped")
-        log("UI stopped so the mods cannot rewrite the analog files.")
-
-        step(3, "run", "Removing analog files...")
+        # -- 2: sweep legacy leftovers ----------------------------------------
+        step(2, "run", "Sweeping legacy files...")
         _sh(adb, "rm -rf %s" % " ".join(_unroot_paths()))
-        step(3, "ok", "Files removed")
-        log("Analog runtime, mods, themes and flags deleted.")
+        _sh(adb, "rm -f %s" % " ".join(_unroot_cache_paths()))
+        _sh(adb, "sync")
+        step(2, "ok", "Legacy files removed")
+        log("Legacy runtime files, state dir and boot triggers deleted.")
 
-        step(4, "run", "Restoring the stock UI...")
-        _sh(adb, "setsid /system/bin/dji_glasses -g -f "
-                 ">/dev/null 2>&1 </dev/null &")
-        time.sleep(5)
+        # -- 3: stock UI ------------------------------------------------------
+        step(3, "run", "Checking stock UI...")
+        time.sleep(3)
         if not _sh(adb, "pidof dji_glasses"):
-            step(4, "fail", "Stock UI failed to start")
+            # The uninstaller normally leaves the stock UI running via init;
+            # relaunch it if it did not.
+            _sh(adb, "setsid /system/bin/dji_glasses -g -f "
+                     ">/dev/null 2>&1 </dev/null &")
+            time.sleep(5)
+        if not _sh(adb, "pidof dji_glasses"):
+            step(3, "fail", "Stock UI failed to start")
             done(False, "Could not restart the stock UI. Power-cycle the "
                        "goggles to get it back.")
             return
-        step(4, "ok", "Stock UI running")
-        log("Stock UI relaunched without the mod loader.")
+        step(3, "ok", "Stock UI running")
+        log("Stock UI running without the mod loader.")
 
-        step(5, "run", "Removing boot persistence...")
-        _sh(adb, "rm -f %s" % " ".join(_unroot_cache_paths()))
-        _sh(adb, "sync")
-        step(5, "ok", "Boot trigger disarmed")
-        log("persist.sh, trigger files and logs deleted from /cache.")
-
-        step(6, "run", "Verifying...")
+        # -- 4: verify ---------------------------------------------------------
+        step(4, "run", "Verifying...")
         # Name the survivors instead of just counting them. The stock boot
         # loader recreates a 0-byte /cache/upgrade_test/upgrade_info, so only
         # a NON-EMPTY upgrade_info counts as a persistence leftover.
-        odji_left = _sh(adb, "ls %s 2>/dev/null" % ON_DEVICE_DIR)
+        vendor_left = _sh(adb, "ls /vendor/odji 2>/dev/null")
+        patch_left = _sh(adb, "grep -q '/vendor/odji/b.so' "
+                              "/vendor/lib64/gps.default.so 2>/dev/null "
+                              "&& echo gps-patch")
+        tmp_left = _sh(adb, "ls %s 2>/dev/null" % ON_DEVICE_DIR)
         cache_left = _sh(
             adb, "[ -f /cache/upgrade_test/persist.sh ] && echo persist.sh; "
                  "[ -f /cache/upgrade_test/UP_INFO_BLK_UP_TEST_SAVED_CMD ] "
@@ -505,19 +432,23 @@ def unroot(adb, log, step, done):
                  "[ -f /cache/upgrade_test/stock-ui.log ] && echo stock-ui.log")
         daemon = _sh(adb, "pidof s2_sdr_daemon")
         ui = _sh(adb, "pidof dji_glasses")
-        if odji_left.strip() or cache_left.strip() or daemon or not ui:
-            step(6, "fail", "Verify failed")
-            done(False, "Something survived the cleanup (odji=[%s] cache=[%s] "
-                       "daemon=%s ui=%s). Re-run unroot or power-cycle."
-                       % (odji_left.replace("\n", " ").strip() or "-",
+        if (vendor_left.strip() or patch_left.strip() or tmp_left.strip()
+                or cache_left.strip() or daemon or not ui):
+            step(4, "fail", "Verify failed")
+            done(False, "Something survived the cleanup (vendor/odji=[%s] "
+                       "gps=[%s] tmp=[%s] cache=[%s] daemon=%s ui=%s). "
+                       "Re-run unroot or power-cycle."
+                       % (vendor_left.replace("\n", " ").strip() or "-",
+                          patch_left.strip() or "-",
+                          tmp_left.replace("\n", " ").strip() or "-",
                           cache_left.replace("\n", " ").strip() or "-",
                           daemon or "none", ui or "none"))
             return
-        step(6, "ok", "Stock state verified")
-        done(True, "Unrooted: root payload, analog stack and boot trigger "
-                   "removed; stock UI restored. The modem hook is RAM-only - "
-                   "power-cycle the goggles once for a fully clean stock "
-                   "state.")
+        step(4, "ok", "Stock state verified")
+        done(True, "Uninstalled: /vendor/odji payload, gps boot hook, analog "
+                   "stack and legacy boot triggers removed; stock UI restored. "
+                   "The modem hook is RAM-only - power-cycle the goggles once "
+                   "for a fully clean stock state.")
     except Exception as e:
         log("ERROR: %s" % e)
         done(False, "Unexpected error: %s" % e)
