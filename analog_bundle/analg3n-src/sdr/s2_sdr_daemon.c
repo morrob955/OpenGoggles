@@ -3218,16 +3218,16 @@ static int dvr_open_clip(char path_out[128])
     const char *roots[4];
     int n_roots = 0;
     if (dir_exists("/mnt/media_rw/sdcard0/DCIM")) {
-        sys_mkdir("/mnt/media_rw/sdcard0/DCIM/AnalG3N", 0775);
-        roots[n_roots++] = "/mnt/media_rw/sdcard0/DCIM/AnalG3N";
+        sys_mkdir("/mnt/media_rw/sdcard0/DCIM/OpenGoggles", 0775);
+        roots[n_roots++] = "/mnt/media_rw/sdcard0/DCIM/OpenGoggles";
     }
     if (dir_exists("/sdcard/DCIM")) {
-        sys_mkdir("/sdcard/DCIM/AnalG3N", 0775);
-        roots[n_roots++] = "/sdcard/DCIM/AnalG3N";
+        sys_mkdir("/sdcard/DCIM/OpenGoggles", 0775);
+        roots[n_roots++] = "/sdcard/DCIM/OpenGoggles";
     }
     if (dir_exists("/mnt/media_rw/emulated/DCIM")) {
-        sys_mkdir("/mnt/media_rw/emulated/DCIM/AnalG3N", 0775);
-        roots[n_roots++] = "/mnt/media_rw/emulated/DCIM/AnalG3N";
+        sys_mkdir("/mnt/media_rw/emulated/DCIM/OpenGoggles", 0775);
+        roots[n_roots++] = "/mnt/media_rw/emulated/DCIM/OpenGoggles";
     }
     sys_mkdir(ODJI_DIR "/dvr", 0775);
     roots[n_roots++] = ODJI_DIR "/dvr";
@@ -3236,7 +3236,7 @@ static int dvr_open_clip(char path_out[128])
         for (u32 num = 1u; num <= 9999u; num++) {
             char *p = path_out;
             p = buf_str(p, roots[ri]);
-            p = buf_str(p, "/AnalG3N_");
+            p = buf_str(p, "/OpenGoggles_");
             *p++ = (char)('0' + ((num / 1000u) % 10u));
             *p++ = (char)('0' + ((num / 100u)  % 10u));
             *p++ = (char)('0' + ((num / 10u)   % 10u));

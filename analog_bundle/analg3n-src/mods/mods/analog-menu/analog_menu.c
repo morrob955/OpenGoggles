@@ -2,6 +2,7 @@
  * analog_menu.c — AnalG3N Edge-Anchored Cascade UI (Analog FPV + QoL Suite).
  *
  * Original code for AnalG3N (based on OpenDJI).
+ * Reskinned as OpenGoggles (user-facing brand); AnalG3N provenance preserved.
  *
  * UX Architecture (DJI Native Cascade):
  *   - Anchored cleanly to the LEFT edge (or RIGHT edge via Menu Side setting).
@@ -21,7 +22,7 @@
  *
  * QoL Integrations (all persisted cleanly under /data/local/tmp/odji/):
  *   - Granular audio policy (sounds.mode -> mod_sounds.so):
- *       DJI Menu Beeps, DJI Warning Tones, AnalG3N Menu Beeps, Silent Preset
+ *       DJI Menu Beeps, DJI Warning Tones, OpenGoggles Menu Beeps, Silent Preset
  *   - O4 Camera Calibration live-view capsule hide (cal-hide.on -> mod_cal_hide.so)
  *   - Custom Home & Idle Wallpapers (bg.conf -> mod_background.so)
  *   - Built-in Safe Internal Diagnostic Log Cleaner (log_cleaner.h; never touches SD)
@@ -75,7 +76,7 @@
 #define AM_BG_DIR       AM_DIR "/bg"
 #define AM_THEME_DIR    AM_DIR "/themes"
 #define AM_DEFAULT_THEME "dji-dark"
-#define AM_DEFAULT_BG   "analg3n_topo.jpg"
+#define AM_DEFAULT_BG   "og_topo.jpg"
 #define AM_VERSION      "9.1"
 
 /* Cascade geometry on 1920x1080 OLED */
@@ -149,7 +150,7 @@ typedef struct {
     int dji_warnings;    /* 1 = ON, 0 = MUTE */
     int odji_menu_beeps; /* 1 = ON, 0 = MUTE */
     int sound_vol;       /* 0..100 hardware PWM volume (10% steps) */
-    int sound_pack;      /* 0..5 AnalG3N sound profile */
+    int sound_pack;      /* 0..5 OpenGoggles sound profile */
     int hide_cam_cal;    /* 0 = SHOW (STOCK), 1 = AUTO (15S, default), 2 = ALWAYS HIDE */
 
     /* Legacy persisted fields kept for backward conf compatibility */
@@ -946,6 +947,21 @@ void am_settings_parse(const char *text, am_settings_t *s)
     s->bg_rev = 1;
     if (!s->home_bg[0]) snprintf(s->home_bg, sizeof s->home_bg, "%s", AM_DEFAULT_BG);
     if (!s->idle_bg[0]) snprintf(s->idle_bg, sizeof s->idle_bg, "stock");
+    /* Heal selections whose wallpaper file is gone (e.g. the bundled rename
+     * analg3n_* -> og_*): fall back to defaults instead of keeping a dead path. */
+    {
+        char bpath[128];
+        if (s->home_bg[0] && strcmp(s->home_bg, "stock")) {
+            snprintf(bpath, sizeof bpath, "%s/%s", AM_BG_DIR, s->home_bg);
+            if (access(bpath, F_OK) != 0)
+                snprintf(s->home_bg, sizeof s->home_bg, "%s", AM_DEFAULT_BG);
+        }
+        if (s->idle_bg[0] && strcmp(s->idle_bg, "stock")) {
+            snprintf(bpath, sizeof bpath, "%s/%s", AM_BG_DIR, s->idle_bg);
+            if (access(bpath, F_OK) != 0)
+                snprintf(s->idle_bg, sizeof s->idle_bg, "stock");
+        }
+    }
     s->dvr_quality = s->dvr_quality >= 7 ? 8 : (s->dvr_quality >= 5 ? 6 : 4);
 }
 
@@ -1137,7 +1153,7 @@ static am_row_meta_t am_row_meta(int id, const am_settings_t *s, const am_status
 
     case R_DJI_BEEPS:     return (am_row_meta_t){ "DJI MENU BEEPS", AM_RK_TOGGLE, 0 };
     case R_DJI_WARNS:     return (am_row_meta_t){ "DJI WARNING TONES", AM_RK_TOGGLE, 0 };
-    case R_ODJI_BEEPS:    return (am_row_meta_t){ "AnalG3N MENU BEEPS", AM_RK_TOGGLE, 0 };
+    case R_ODJI_BEEPS:    return (am_row_meta_t){ "OPENGOGGLES BEEPS", AM_RK_TOGGLE, 0 };
     case R_VOL_SLIDER:    return (am_row_meta_t){ "BUZZER VOLUME", AM_RK_SLIDER, 0 };
     case R_SOUND_PACK:    return (am_row_meta_t){ "MENU SOUND PACK", AM_RK_CHOICE, 0 };
     case R_SILENT_PRESET: return (am_row_meta_t){ "SILENT FLIGHT PRESET", AM_RK_ACTION, 0 };
@@ -1324,7 +1340,7 @@ static void am_row_value(int id, const am_settings_t *s, const am_status_t *st,
     case R_STATS:         snprintf(buf, n, "SHOW"); return;
     case R_DIAG:          snprintf(buf, n, "CAPTURE"); return;
     case R_SD_SAFE_INFO:  snprintf(buf, n, "NEVER TOUCHED"); return;
-    case R_ABOUT:         snprintf(buf, n, "AnalG3N v" AM_VERSION); return;
+    case R_ABOUT:         snprintf(buf, n, "OpenGoggles v" AM_VERSION); return;
     }
     snprintf(buf, n, "-");
 }
@@ -1741,7 +1757,7 @@ static void am_draw_stats_card(uint32_t *fb, int stride, const am_theme_t *t,
     int alpha = am_clampi(t->bg_alpha + s->brightness, 150, 250);
     am_draw_glass_box(fb, stride, r, t, alpha, t->border, 58);
 
-    am_text(fb, stride, r.x + 24, r.y + 22, "AnalG3N LIVE TELEMETRY", 2, t->text);
+    am_text(fb, stride, r.x + 24, r.y + 22, "OpenGoggles LIVE TELEMETRY", 2, t->text);
     const char *hint = "BACK RETURN";
     am_text(fb, stride, r.x + r.w - 24 - am_text_w(hint, 1), r.y + 26, hint, 1, t->quiet);
 
@@ -1985,7 +2001,7 @@ static void am_draw_cascade(uint32_t *fb, int stride, const am_theme_t *t,
     am_draw_glass_box(fb, stride, rail, t, rail_alpha,
                       rail_focused ? t->border : t->line, 58);
 
-    am_text(fb, stride, rail.x + 22, rail.y + 21, "AnalG3N", 2, t->text);
+    am_text(fb, stride, rail.x + 22, rail.y + 21, "OpenGoggles", 2, t->text);
     {
         const char *ver = "v" AM_VERSION;
         int vw = am_text_w(ver, 1) + 20;
@@ -2607,7 +2623,7 @@ int am_input(am_ui_t *ui, am_settings_t *s, am_status_t *st, int key,
                 case R_ODJI_BEEPS:
                     s->odji_menu_beeps ^= 1;
                     ui->dirty = 1; ui->qol_dirty = 1;
-                    am_toast(ui, s->odji_menu_beeps ? "AnalG3N BEEPS: ON" : "AnalG3N BEEPS: MUTED");
+                    am_toast(ui, s->odji_menu_beeps ? "OpenGoggles BEEPS: ON" : "OpenGoggles BEEPS: MUTED");
                     return AM_RES_APPLY;
                 case R_NIGHT_STOCK:
                     s->night_stock_ui ^= 1;
@@ -3468,7 +3484,7 @@ static void am_paint(int on, int was_on)
 static void *am_worker(void *arg)
 {
     (void)arg;
-    am_log("AnalG3N cascade worker start");
+    am_log("OpenGoggles cascade worker start");
     int was_on = 0, fd0 = -1, fd2 = -1, fd3 = -1;
     long opened_ms = 0;
     while (g_run) {
@@ -3624,7 +3640,7 @@ static int am_start(void)
     am_detect_oled_100hz();
     am_sync_qol_files();
     g_nsurf = am_scan_maps();
-    am_log("init: AnalG3N v" AM_VERSION " themes=%d bgs=%d surfs=%d oled_100hz=%d",
+    am_log("init: OpenGoggles v" AM_VERSION " themes=%d bgs=%d surfs=%d oled_100hz=%d",
            g_theme_count, g_bg_count, g_nsurf, g_has_oled_100hz);
     am_register_pre_push();
     if (!g_sound_tick)

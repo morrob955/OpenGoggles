@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# /vendor/odji/odji_boot.sh — AnalG3N Boot Launcher for DJI Goggles 3 (based on OpenDJI)
+# /vendor/odji/odji_boot.sh — OpenGoggles Boot Launcher for DJI Goggles 3 (based on AnalG3N / OpenDJI, GPL-3.0-or-later)
 #
 # Runs once per normal boot inside u:r:dji_services:s0 (triggered by /vendor/lib64/libodji_boot.so).
 # Keeps Sparrow2 100% STOCK DJI O4 DIGITAL until the user chooses:
@@ -48,7 +48,9 @@ fi
 for old_bg in "$STATE_DIR/bg"/*.jpg; do
     [ -f "$old_bg" ] || continue
     case "$(basename "$old_bg")" in
-        analg3n_*) ;;
+        analg3n_carbon.jpg|analg3n_horizon.jpg|analg3n_night_grid.jpg|analg3n_obsidian.jpg|analg3n_radar.jpg|analg3n_topo.jpg|analg3n_topo_clean.jpg)
+            rm -f "$old_bg" 2>/dev/null || true
+            ;;
         *_topo.jpg|*_topo_clean.jpg|*_obsidian.jpg|*_radar.jpg|*_night_grid.jpg|*_carbon.jpg|*_horizon.jpg)
             rm -f "$old_bg" 2>/dev/null || true
             ;;
@@ -61,22 +63,22 @@ if [ -d "$VENDOR_DIR/bg" ]; then
         cp "$bf" "$STATE_DIR/bg/$bname" 2>/dev/null || true
     done
 fi
-# Default Home Wallpaper on AnalG3N launch: branded AnalG3N Topo
+# Default Home Wallpaper on OpenGoggles launch: branded OpenGoggles Topo
 # Seed on first launch, migrate legacy pre-wallpaper config, or heal a missing wallpaper path.
 # Explicit user selection of STOCK DJI (persisted with bg_rev=1) is always preserved.
-if [ -f "$STATE_DIR/bg/analg3n_topo.jpg" ]; then
+if [ -f "$STATE_DIR/bg/og_topo.jpg" ]; then
     if [ ! -f "$STATE_DIR/bg.conf" ]; then
-        printf 'home=%s/bg/analg3n_topo.jpg\nidle=stock\n' "$STATE_DIR" > "$STATE_DIR/bg.conf" 2>/dev/null || true
+        printf 'home=%s/bg/og_topo.jpg\nidle=stock\n' "$STATE_DIR" > "$STATE_DIR/bg.conf" 2>/dev/null || true
     else
         HOME_VAL="$(grep '^home=' "$STATE_DIR/bg.conf" 2>/dev/null | head -n 1 | cut -d= -f2- || true)"
         IDLE_VAL="$(grep '^idle=' "$STATE_DIR/bg.conf" 2>/dev/null | head -n 1 | cut -d= -f2- || true)"
         [ -n "$IDLE_VAL" ] || IDLE_VAL="stock"
         REWRITE_BG=0
         if [ "$HOME_VAL" != "stock" ] && [ -n "$HOME_VAL" ] && [ ! -f "$HOME_VAL" ]; then
-            HOME_VAL="$STATE_DIR/bg/analg3n_topo.jpg"
+            HOME_VAL="$STATE_DIR/bg/og_topo.jpg"
             REWRITE_BG=1
         elif ! grep -q '^bg_rev=1$' "$STATE_DIR/analog.conf" 2>/dev/null && [ "$HOME_VAL" = "stock" ]; then
-            HOME_VAL="$STATE_DIR/bg/analg3n_topo.jpg"
+            HOME_VAL="$STATE_DIR/bg/og_topo.jpg"
             REWRITE_BG=1
         fi
         if [ "$IDLE_VAL" != "stock" ] && [ ! -f "$IDLE_VAL" ]; then
