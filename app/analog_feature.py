@@ -146,7 +146,7 @@ def device_state(adb):
     out = _sh(adb,
               "echo D:$(pidof s2_sdr_daemon); "
               "echo O:$([ -f %s/analog-on ] && echo 1); "
-              "echo A:$(grep -q '/vendor/odji/b.so' "
+              "echo A:$(busybox grep -qa '/vendor/odji/b.so' "
               "/vendor/lib64/gps.default.so 2>/dev/null && echo 1); "
               "echo M:$([ -f /vendor/odji/mods/mod_analog_menu.so ] "
               "&& echo 1); "
@@ -422,7 +422,7 @@ def unroot(adb, log, step, done):
         # loader recreates a 0-byte /cache/upgrade_test/upgrade_info, so only
         # a NON-EMPTY upgrade_info counts as a persistence leftover.
         vendor_left = _sh(adb, "ls /vendor/odji 2>/dev/null")
-        patch_left = _sh(adb, "grep -q '/vendor/odji/b.so' "
+        patch_left = _sh(adb, "busybox grep -qa '/vendor/odji/b.so' "
                               "/vendor/lib64/gps.default.so 2>/dev/null "
                               "&& echo gps-patch")
         tmp_left = _sh(adb, "ls %s 2>/dev/null" % ON_DEVICE_DIR)
