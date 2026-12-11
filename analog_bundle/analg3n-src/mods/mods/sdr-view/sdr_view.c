@@ -560,6 +560,7 @@ static int (*g_push_sync)(void (*)(void *), void *) = NULL;
 static int (*g_push_flip)(void (*)(uint32_t *, int, void *), void *) = NULL;
 static void (*g_set_sdr_pre_push)(void (*)(void)) = NULL;
 static void (*g_set_analog_present)(int) = NULL;
+static void (*g_record_blit)(void *) = NULL;
 static void (*g_notify_analog_present)(uint64_t, int, int, int) = NULL;
 static uint32_t *(*g_get_active_surf)(void) = NULL;
 static uint32_t *g_last_blit_surf = NULL;
@@ -1051,6 +1052,7 @@ static void sv_pre_push(void)
                 sv_wc_copy_u32(dst_surfs[i], src, (size_t)SV_FRAME_W * (size_t)SV_FRAME_H);
             }
             if (act) g_last_blit_surf = act;
+            if (g_record_blit) g_record_blit(dst_surfs[0]);
             return;
         }
     }
@@ -1065,6 +1067,7 @@ static void sv_pre_push(void)
                                      g_shm->flags, &dummy, locked ? &g_hud_cache : NULL);
         if (locked) pthread_mutex_unlock(&g_hud_mtx);
         if (act) g_last_blit_surf = act;
+        if (g_record_blit) g_record_blit(dst_surfs[0]);
         return;
     }
 
@@ -1495,6 +1498,7 @@ static void *sv_worker_main(void *arg)
     g_push_flip = (int (*)(void (*)(uint32_t *, int, void *), void *))dlsym(RTLD_DEFAULT, "odji_display_hook_push_flip");
     g_set_sdr_pre_push = (void (*)(void (*)(void)))dlsym(RTLD_DEFAULT, "odji_display_hook_set_sdr_pre_push");
     g_set_analog_present = (void (*)(int))dlsym(RTLD_DEFAULT, "odji_display_hook_set_analog_present");
+    g_record_blit = (void (*)(void *))dlsym(RTLD_DEFAULT, "odji_display_hook_record_blit");
     g_notify_analog_present = (void (*)(uint64_t, int, int, int))dlsym(RTLD_DEFAULT, "odji_display_hook_notify_analog_present");
     g_get_active_surf = (uint32_t *(*)(void))dlsym(RTLD_DEFAULT, "odji_display_hook_get_active_surface");
     if (g_set_sdr_pre_push) {

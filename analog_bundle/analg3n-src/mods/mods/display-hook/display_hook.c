@@ -330,6 +330,15 @@ static volatile int g_analog_present_hook = 0;
 /* Last surface the view thread page-flipped with analog/composited content (push_flip).
  * g_last_buf is NOT usable here: UI pushes overwrite it with the stock UI buffer. */
 static void *g_analog_last = NULL;
+/* Surface the sdr pre-push hook just blitted analog/composited content into on THIS
+ * stock push (recorded by mod_sdr_view under g_push_mtx). Preferred present target:
+ * blit-then-present ordering on the EW thread removes the UI-render race window. */
+static void *g_sdr_blit_surf = NULL;
+__attribute__((visibility("default")))
+void odji_display_hook_record_blit(void *va)
+{
+    __atomic_store_n(&g_sdr_blit_surf, va, __ATOMIC_RELEASE);
+}
 __attribute__((visibility("default")))
 void odji_display_hook_set_analog_present(int on)
 {
@@ -358,8 +367,10 @@ int duss_hal_display_push_frame(void *display_handle, int plane_id,
      * push would present its OTHER double-buffer surface (stale digital content) at UI
      * rate -> visible analog/digital interleave flicker. Present the analog surface. */
     void *present_buf = frame_buf;
-    if (__atomic_load_n(&g_analog_present_hook, __ATOMIC_ACQUIRE) && g_analog_last)
-        present_buf = g_analog_last;
+    if (__atomic_load_n(&g_analog_present_hook, __ATOMIC_ACQUIRE)) {
+        void *bs = __atomic_load_n(&g_sdr_blit_surf, __ATOMIC_ACQUIRE);
+        present_buf = bs ? bs : g_analog_last;
+    }
     dh_mirror_capture_locked(DH_FLAG_LIVE_PUSH);
     int rc = dh_forward(g_real, display_handle, plane_id, present_buf, &g_pushes);
     pthread_mutex_unlock(&g_push_mtx);

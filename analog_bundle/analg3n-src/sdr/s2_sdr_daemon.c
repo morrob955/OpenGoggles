@@ -1531,6 +1531,7 @@ static void apply_rf_gain_idx(int fd, s32 idx)
 {
     if (idx < 0) idx = 0;
     if (idx > 13) idx = 13;
+    if (idx == g_rf_gain_idx) return; /* suppress repeated same-value writes (spin guard) */
     if (fd >= 0) {
         struct odji_rsp rsp;
         u32 res[4] = {0};
@@ -1553,6 +1554,20 @@ static u64 g_last_good_us  = 0;
 static s32 g_ant_scores[4] = { -1000, -1000, -1000, -1000 };
 static volatile u32 g_ant_probe_rem = 1u; /* Single 4 ms 4-chain blitz probe on fresh lock */
 static volatile u32 g_ant_probe_idx = 0u;
+/* Frozen-scan guard: if CMD_SCAN_CH hands back the identical p_res twice in a row the
+ * scores are stale; selecting on them spins probe+AGC and starves the decode loop. */
+static u64 g_div_stale_until_us = 0;
+static u32 g_div_stale_cnt     = 0;
+static u32 g_div_prev_res[8]   = {0};
+static int res_eq(const u32 *a, const u32 *b, u32 n)
+{
+    for (u32 i = 0; i < n; i++) if (a[i] != b[i]) return 0;
+    return 1;
+}
+static void res_copy(u32 *d, const u32 *s, u32 n)
+{
+    for (u32 i = 0; i < n; i++) d[i] = s[i];
+}
 static int g_last_std_applied = -1;
 
 static s32 process_raw_iq_field_i8(const s8 *iq8, u32 nbytes, u32 pk_iq, u32 ant_mode,
@@ -4228,7 +4243,9 @@ int c_main(int argc, char **argv)
             } else {
                 fm_flags |= 32u;  /* Sparrow2 M7 exact 3:2 polyphase color (10.24 MSPS, 5.12 MHz Nyquist, ovr=0!) */
             }
-            if (worker_ok && is_probe) {
+            if (is_probe && now_us() < g_div_stale_until_us) {
+                g_ant_probe_rem = 0u; /* frozen-scan cooldown: don't burn worker on stale probes */
+            } else if (worker_ok && is_probe) {
                 /* Ultra-fast 4 ms 4-antenna simultaneous RF+FM-SNR diversity blitz probe!
                  * Uses CMD_SCAN_CH(a0=0) to capture 0x0c (ANT2+ANT3) & 0x03 (RX0+RX1) for ~1.5 ms each
                  * WITHOUT retuning or 100 ms video freeze! Selects best single chain AND best MRC pair! */
@@ -4237,6 +4254,10 @@ int c_main(int argc, char **argv)
                 mset(p_res, 0, sizeof(p_res));
                 if (s2_cmd(fd, CMD_SCAN_CH, 0u, 0x00028000u, 0u, 0u,
                            &rsp, p_res, sizeof(p_res), 2000) == 0 && rsp.len >= 16u) {
+                    int frozen = res_eq(p_res, g_div_prev_res, 8u);
+                    res_copy(g_div_prev_res, p_res, 8u);
+                    g_div_stale_cnt = frozen ? g_div_stale_cnt + 1u : 0u;
+                    if (!frozen) {
                     u32 best_i = g_auto_ant_idx & 3u;
                     s32 best_s = -20000;
                     s32 raw_sc[4];
@@ -4258,9 +4279,20 @@ int c_main(int argc, char **argv)
                     g_ant_probe_rem = 0u;
                     g_poor_streak = 0u;
                     __atomic_store_n(&g_last_div_probe_us, now_us(), __ATOMIC_RELAXED);
+                    } else if (g_div_stale_cnt >= 2u) {
+                        g_div_stale_until_us = now_us() + 2000000ULL;
+                        g_ant_probe_rem = 0u;
+                        {
+                            char lb[96], *lp = lb;
+                            lp = buf_str(lp, "[div] frozen scan response x");
+                            lp = buf_u64(lp, g_div_stale_cnt);
+                            lp = buf_str(lp, ", backing off 2s\n");
+                            log_emit_ts(lb, (size_t)(lp - lb));
+                        }
+                    }
                     {
                         char lb[160], *lp = lb;
-                        lp = buf_str(lp, "[div] 4ms blitz -> "); lp = buf_str(lp, ant_chain_name(best_i));
+                        lp = buf_str(lp, "[div] 4ms blitz -> "); lp = buf_str(lp, ant_chain_name(g_auto_ant_idx & 3u));
                         lp = buf_str(lp, " scores=");
                         for (u32 i = 0u; i < 4u; i++) {
                             if (i > 0u) *lp++ = ',';
