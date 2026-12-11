@@ -193,6 +193,24 @@ void fm_cvbs_init(fm_cvbs_demod_t *d, uint32_t sample_rate_hz, int enable_color)
      * boxcar sinc already suppresses out-of-band luma folds. Mechanism + the
      * set-chroma-lpf cmd knob stay for live A/B on real RF. */
     fm_cvbs_set_chroma_lpf(d, 0.0f);
+    d->chroma_gain_mul = 1.0f;
+    d->chroma_vsign_mul = 1.0f;
+    /* Library default OFF so synthetic reference suites stay bit-exact; the
+     * daemon turns it on for the product (set-auto-level knob overrides). */
+    d->ae_on = 0;
+    d->ae_valid = 0;
+    d->ae_black = 0.0f;
+    d->ae_gain = 1.0f;
+    d->ae_n = 0;
+    for (int i = 0; i < 32; i++) d->ae_hist[i] = 0;
+    d->dbg_sync_h = d->dbg_span = d->dbg_uamp = d->dbg_coh = 0.0f;
+    d->dbg_sat = d->dbg_acc = d->dbg_cr = 0.0f;
+    d->dbg_chaos_max = 0.0f;
+    d->dbg_stg0 = d->dbg_stg1 = d->dbg_stg2 = 0.0f;
+    d->dbg_stg_n = 0.0;
+    d->dbg_chaos_rows = 0;
+    d->dbg_hl_clean = 0;
+    d->dbg_ok = 0;
 
     /* 1-pole baseband video LPF (~6.2 MHz when fs >= 15M to preserve 3.58/4.43 MHz chroma,
      * or 0.38 * fs for lower rates like 7.68 MSPS) */
@@ -249,6 +267,90 @@ void fm_cvbs_set_chroma_lpf(fm_cvbs_demod_t *d, float fc_mhz)
         d->clpf_a1[s]   = -2.0f * cw / a0;
         d->clpf_a2[s]   = (1.0f - al) / a0;
     }
+}
+
+void fm_cvbs_set_chroma_gain(fm_cvbs_demod_t *d, float mul)
+{
+    if (!d) return;
+    if (mul < 0.0f) mul = 0.0f;
+    if (mul > 8.0f) mul = 8.0f;
+    d->chroma_gain_mul = mul;
+}
+
+void fm_cvbs_set_chroma_vsign(fm_cvbs_demod_t *d, float s)
+{
+    if (!d) return;
+    d->chroma_vsign_mul = (s < 0.0f) ? -1.0f : 1.0f;
+}
+
+void fm_cvbs_set_auto_level(fm_cvbs_demod_t *d, int on)
+{
+    if (!d) return;
+    d->ae_on = on ? 1 : 0;
+}
+
+/* ---- Fast auto-exposure (auto-level) ------------------------------------
+ * A 32-bin luma histogram accumulates over one render group (a TBC slice /
+ * strip call, or one process chunk). At the group end p2/p98 percentiles
+ * re-anchor black/white: gain fast-attack (scene dimmer -> boost now),
+ * slower release (no pumping back). Groups that are full-range (span >= 240)
+ * pass through untouched so synthetic references stay bit-stable; groups at
+ * the noise floor (span < 24) hold the previous gain. */
+static void ae_bin_add(fm_cvbs_demod_t *d, float y255)
+{
+    int b = (int)(y255 * 0.125f);
+    if (b < 0) b = 0; else if (b > 31) b = 31;
+    d->ae_hist[b]++;
+    d->ae_n++;
+}
+
+static void ae_accum_y01(fm_cvbs_demod_t *d, const float *y01, int n)
+{
+    for (int i = 0; i < n; i += 3) ae_bin_add(d, y01[i] * 255.0f);
+}
+
+static void ae_finalize(fm_cvbs_demod_t *d)
+{
+    const uint32_t n = d->ae_n;
+    uint32_t hist[32];
+    for (int i = 0; i < 32; i++) { hist[i] = d->ae_hist[i]; d->ae_hist[i] = 0; }
+    d->ae_n = 0;
+    if (!d->ae_on || n < 512) return;
+    uint32_t cum = 0;
+    int p2 = -1, p98 = -1;
+    for (int b = 0; b < 32; b++) {
+        cum += hist[b];
+        if (p2 < 0  && cum * 100 >= n * 2)  p2 = b;
+        if (p98 < 0 && cum * 100 >= n * 98) { p98 = b; break; }
+    }
+    if (p2 < 0 || p98 <= p2) return;
+    const float span = (float)((p98 - p2) * 8 + 8);
+    if (span < 24.0f) return;                  /* noise floor: hold */
+    if (span >= 240.0f) {                      /* full-range source: passthrough */
+        d->ae_gain = 1.0f;
+        d->ae_black = 0.0f;
+        d->ae_valid = 1;
+        return;
+    }
+    float g_t = 240.0f / span;
+    if (g_t > 2.5f) g_t = 2.5f; else if (g_t < 0.75f) g_t = 0.75f;
+    const float a = d->ae_valid ? ((g_t > d->ae_gain) ? 0.35f : 0.10f) : 1.0f;
+    d->ae_gain  += a * (g_t - d->ae_gain);
+    d->ae_black += a * ((float)(p2 * 8) - d->ae_black);
+    d->ae_valid = 1;
+}
+
+static inline float ae_apply(fm_cvbs_demod_t *d, float yv)
+{
+    return d->ae_valid ? (yv - d->ae_black) * d->ae_gain + 4.0f : yv;
+}
+
+/* Same transform in normalized 0..1 luma space (quality chroma path works there).
+ * Only referenced from the non-NEON desat fallback, hence the unused attr. */
+static inline __attribute__((unused)) float ae_apply01(fm_cvbs_demod_t *d, float y01)
+{
+    return d->ae_valid ? (y01 - d->ae_black * (1.0f / 255.0f)) * d->ae_gain
+                         + (4.0f / 255.0f) : y01;
 }
 
 static inline float fm_cvbs_clpf_step(fm_cvbs_demod_t *d, int ch, float x)
@@ -834,7 +936,10 @@ static void decode_scanline(fm_cvbs_demod_t *d)
         if (acc_mul > 2.40f) acc_mul = 2.40f;
         /* ACC applies to NTSC too: a weak/rolled-off burst (pll_amp << 0.15) would otherwise
          * render washed-out chroma plus noise-driven casts, while PAL got the boost. */
-        const float c_gain = 2.35f * chroma_sat * acc_mul;
+        /* 1.30x chroma calibration: synthetic SMPTE bars decode at 0.77x source
+         * chroma amplitude (sinc resample + chain droop at 0.7 Nyquist); boost
+         * restores reference-level saturation on both standards. */
+        const float c_gain = 3.05f * chroma_sat * acc_mul * d->chroma_gain_mul;
         const float w_sc_eff = w_sc + d->chroma_fsc_dphi / d->nom_line_samples;
         const float cb_mid   = 6.55f * us_to_s;
         /* Pre-rotate oscillator by conj(ref) and fold c_gain * 0.5f * inv_video_span once per line! */
@@ -845,7 +950,7 @@ static void decode_scanline(fm_cvbs_demod_t *d)
                                     (double)(w_sc_eff - w_sc) * (double)(act_start - cb_mid));
         float c0 = (float)fs_cos_d(ph_init);
         float s0 = (float)fs_sin_d(ph_init);
-        const float v_sign_f = is_pal_now ? (-(float)pal_v_sign) : 1.0f;
+        const float v_sign_f = (is_pal_now ? (-(float)pal_v_sign) : 1.0f) * d->chroma_vsign_mul;
         const float c_scale  = 0.5f * c_gain * inv_video_span;
         float lo_re =  (c0 * ref_c - s0 * ref_s) * c_scale;
         float lo_im = -(s0 * ref_c + c0 * ref_s) * c_scale;
@@ -875,11 +980,13 @@ static void decode_scanline(fm_cvbs_demod_t *d)
             float c_diff = raw - avg_pn;
             u_raw[x] = c_diff * lo_re;
             v_raw[x] = c_diff * (lo_im * v_sign_f);
+            d->dbg_stg0 += (c_diff < 0.0f ? -c_diff : c_diff);
 
             float next_re = lo_re * osc_dc + lo_im * osc_ds;
             lo_im         = lo_im * osc_dc - lo_re * osc_ds;
             lo_re         = next_re;
         }
+        ae_accum_y01(d, y_arr, CVBS_OUT_W);
 
         /* O(1) zero-phase symmetric 7-tap running boxcar chroma LPF (7x faster, 0 divisions!) */
         u_pad[0] = u_pad[1] = u_pad[2] = u_raw[0];
@@ -906,6 +1013,7 @@ static void decode_scanline(fm_cvbs_demod_t *d)
                 uf = fm_cvbs_clpf_step(d, 0, uf);
                 vf = fm_cvbs_clpf_step(d, 1, vf);
             }
+            d->dbg_stg1 += (uf < 0.0f ? -uf : uf);
             if (is_pal_now) {
                 float u_out = use_pal_comb ? (0.5f * (uf + pu[x])) : uf;
                 float v_out = use_pal_comb ? (0.5f * (vf + pv[x])) : vf;
@@ -914,7 +1022,9 @@ static void decode_scanline(fm_cvbs_demod_t *d)
                 uf = u_out;
                 vf = v_out;
             }
-            float yv = y_arr[x] * 255.0f;
+            d->dbg_stg2 += (uf < 0.0f ? -uf : uf);
+            d->dbg_stg_n += 1.0;
+            float yv = ae_apply(d, y_arr[x] * 255.0f);
             float r = yv + 290.70f * vf;
             float g = yv - 100.725f * uf - 148.155f * vf;
             float b = yv + 518.16f * uf;
@@ -947,7 +1057,8 @@ static void decode_scanline(fm_cvbs_demod_t *d)
             if (in_ < 0) in_ = 0; else if (in_ > max_idx) in_ = max_idx;
             float rn = lb[in_] + (fn - (float)in_) * (lb[in_ + 1] - lb[in_]);
 
-            float y_val = (0.5f * raw + 0.25f * (rp + rn) - blank_avg) * y_scale;
+            float y_val = ae_apply(d, (0.5f * raw + 0.25f * (rp + rn) - blank_avg) * y_scale);
+            if ((x & 3) == 0) ae_bin_add(d, y_val);
             uint32_t g8 = (uint32_t)clamp_u8(y_val);
             row[x] = 0xff000000u | (g8 << 16) | (g8 << 8) | g8;
         }
@@ -1281,6 +1392,7 @@ int fm_cvbs_process_i16(fm_cvbs_demod_t *d, const int16_t *iq, uint32_t count)
     d->prev_i   = pi;
     d->prev_q   = pq;
     d->avg_mag2 = avg_m2;
+    ae_finalize(d);
     return fields;
 }
 
@@ -1292,6 +1404,7 @@ int fm_cvbs_process_bb_f32(fm_cvbs_demod_t *d, const float *bb, uint32_t count)
     for (uint32_t n = 0; n < count; n++) {
         fields += process_baseband_sample(d, sign * bb[n]);
     }
+    ae_finalize(d);
     return fields;
 }
 
@@ -1553,6 +1666,7 @@ int fm_cvbs_process_bb_i8(fm_cvbs_demod_t *d, const int8_t *bb, uint32_t count)
     d->bb_s1       = bb1;
     float chunk_cr = (float)clicks / (float)count;
     d->click_rate  = 0.70f * d->click_rate + 0.30f * chunk_cr;
+    ae_finalize(d);
     return fields;
 }
 
@@ -1599,6 +1713,7 @@ int fm_cvbs_process_i8(fm_cvbs_demod_t *d, const int8_t *iq, uint32_t count)
     d->prev_i   = pi;
     d->prev_q   = pq;
     d->avg_mag2 = avg_m2;
+    ae_finalize(d);
     return fields;
 }
 
@@ -2044,14 +2159,27 @@ static void tbc_render_slice(int rel_y_start, int rel_y_end, int slice_id, void 
                 int8x8_t v_c  = vld1_s8(bbs + k);
                 int8x8_t v_r  = vld1_s8(bbs + k + 1);
                 int8x8_t v_r2 = vld1_s8(bbs + k + 2);
-                int16x8_t vc2  = vshlq_n_s16(vmovl_s8(v_c), 1);
+                int16x8_t vls  = vmovl_s8(v_l);
+                int16x8_t vcs  = vmovl_s8(v_c);
+                int16x8_t vrs  = vmovl_s8(v_r);
+                int16x8_t vc2  = vshlq_n_s16(vcs, 1);
                 int16x8_t vsum = vaddl_s8(v_l, v_r);
                 int16x8_t vsum2 = vaddl_s8(v_l2, v_r2);
                 int16x8_t vdif2 = vabdq_s16(vmovl_s8(v_l2), vmovl_s8(v_r2));
                 uint16x8_t sp1 = vcgtq_s16(vabdq_s16(vc2, vsum), v_104);
                 /* 2-sample threshold click guard (>102/120 codes vs k+-2): catches 2pi FM clicks without touching vivid chroma! */
                 uint16x8_t sp2 = vandq_u16(vcgtq_s16(vabdq_s16(vc2, vsum2), v_204), vcltq_s16(vdif2, v_36));
-                int16x8_t pick = vbslq_s16(sp1, vsum, vbslq_s16(sp2, vsum2, vc2));
+                /* 1-sample gate picks the 3-tap MEDIAN, not the +-1 average: on smooth
+                 * subcarrier curvature the median equals the center sample (saturated chroma
+                 * passes through untouched), on a true 1-sample impulse the median equals a
+                 * neighbor (click still removed). Picking the average rectified chroma peaks
+                 * into luma: a DC luma shift on every strong-chroma row (bars washed to
+                 * white, mid-gray patches rendered ~100 codes bright). */
+                /* doubled scale: the store multiplies pick by 0.5*fsign, so every
+                 * branch must be in 2x-code space (as vsum/vsum2/vc2 are) */
+                int16x8_t med1 = vshlq_n_s16(vmaxq_s16(vminq_s16(vls, vcs),
+                                           vminq_s16(vmaxq_s16(vls, vcs), vrs)), 1);
+                int16x8_t pick = vbslq_s16(sp1, med1, vbslq_s16(sp2, vsum2, vc2));
                 vst1q_f32(raw_tmp + k,     vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(pick))),  v_hsign));
                 vst1q_f32(raw_tmp + k + 4, vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(pick))), v_hsign));
             }
@@ -2061,7 +2189,12 @@ static void tbc_render_slice(int rel_y_start, int rel_y_end, int slice_id, void 
                 float av1 = 0.5f * (float)((int)bbs[k - 1] + (int)bbs[k + 1]) * fsign;
                 float df1 = vc - av1; if (df1 < 0.0f) df1 = -df1;
                 if (df1 > thr1_f) {
-                    raw_tmp[k] = av1;
+                    /* median of (l,c,r): neighbor on impulse, center on smooth chroma */
+                    float s0v = (float)bbs[k - 1] * fsign;
+                    float s2v = (float)bbs[k + 1] * fsign;
+                    float mn = s0v < vc ? s0v : vc;
+                    float mx = s0v > vc ? s0v : vc;
+                    raw_tmp[k] = s2v < mn ? mn : (s2v > mx ? mx : s2v);
                 } else {
                     int d2 = (int)bbs[k - 2] - (int)bbs[k + 2]; if (d2 < 0) d2 = -d2;
                     float av2 = 0.5f * (float)((int)bbs[k - 2] + (int)bbs[k + 2]) * fsign;
@@ -2178,7 +2311,7 @@ static void tbc_render_slice(int rel_y_start, int rel_y_end, int slice_id, void 
 
             const float ref_c = -ur;
             const float ref_s = -ui;
-            const float v_sign_f = is_pal ? (-(float)pal_vs) : -1.0f;
+            const float v_sign_f = (is_pal ? (-(float)pal_vs) : -1.0f) * d->chroma_vsign_mul;
 
             double ph_init = wrap_2pi_d(c->w_sc_d * (double)f_act0 +
                                         (c->w_sc_eff_d - c->w_sc_d) * (double)(c->act_start_off - c->cb_mid_off));
@@ -2471,6 +2604,7 @@ static void tbc_render_slice(int rel_y_start, int rel_y_end, int slice_id, void 
 #endif
             }
 
+            ae_accum_y01(d, y_arr, CVBS_OUT_W);
             u_pad[0] = u_pad[1] = u_pad[2] = u_raw[0];
             v_pad[0] = v_pad[1] = v_pad[2] = v_raw[0];
             for (int e = 0; e < 9; e++) {
@@ -2524,11 +2658,14 @@ static void tbc_render_slice(int rel_y_start, int rel_y_end, int slice_id, void 
                     const float32x4_t v_kv    = vdupq_n_f32(206.00f);
                     /* Gamut-exact High-Luma White Desaturation: preserves 100% pure Yellow (Y=0.886),
                      * smoothly rolls chroma to 0 across Y=0.92..1.04 + gentle shadow desat < 0.04! */
-                    const float32x4_t v_hi_top = vdupq_n_f32(1.04f);
+                    const float32x4_t v_hi_top = vdupq_n_f32(d->dbg_hl_clean ? 1.09f : 1.04f);
                     const float32x4_t v_hi_inv = vdupq_n_f32(1.0f / 0.12f);
                     const float32x4_t v_lo_inv = vdupq_n_f32(1.0f / 0.04f);
                     const float32x4_t v_zero   = vdupq_n_f32(0.0f);
                     const float32x4_t v_one    = vdupq_n_f32(1.0f);
+                    const float32x4_t v_ae_b01 = vdupq_n_f32(d->ae_valid ? d->ae_black * (1.0f / 255.0f) : 0.0f);
+                    const float32x4_t v_ae_g01 = vdupq_n_f32(d->ae_valid ? d->ae_gain : 1.0f);
+                    const float32x4_t v_ae_o01 = vdupq_n_f32(d->ae_valid ? (4.0f / 255.0f) : 0.0f);
                     float32x4_t u0 = vld1q_f32(ug), u1 = vld1q_f32(ug + 4);
                     float32x4_t v0 = vld1q_f32(vg), v1 = vld1q_f32(vg + 4);
                     if (use_pal_comb) {
@@ -2547,6 +2684,8 @@ static void tbc_render_slice(int rel_y_start, int rel_y_end, int slice_id, void 
                             vst1q_f32(pv + x, vf0); vst1q_f32(pv + x + 4, vf1);
                             float32x4_t yv0 = vld1q_f32(y_arr + x);
                             float32x4_t yv1 = vld1q_f32(y_arr + x + 4);
+                            yv0 = vaddq_f32(vmulq_f32(vsubq_f32(yv0, v_ae_b01), v_ae_g01), v_ae_o01);
+                            yv1 = vaddq_f32(vmulq_f32(vsubq_f32(yv1, v_ae_b01), v_ae_g01), v_ae_o01);
                             float32x4_t s0 = vminq_f32(vminq_f32(vmaxq_f32(vmulq_f32(vsubq_f32(v_hi_top, yv0), v_hi_inv), v_zero),
                                                                  vmaxq_f32(vmulq_f32(yv0, v_lo_inv), v_zero)), v_one);
                             float32x4_t s1 = vminq_f32(vminq_f32(vmaxq_f32(vmulq_f32(vsubq_f32(v_hi_top, yv1), v_hi_inv), v_zero),
@@ -2573,6 +2712,8 @@ static void tbc_render_slice(int rel_y_start, int rel_y_end, int slice_id, void 
                             }
                             float32x4_t yv0 = vld1q_f32(y_arr + x);
                             float32x4_t yv1 = vld1q_f32(y_arr + x + 4);
+                            yv0 = vaddq_f32(vmulq_f32(vsubq_f32(yv0, v_ae_b01), v_ae_g01), v_ae_o01);
+                            yv1 = vaddq_f32(vmulq_f32(vsubq_f32(yv1, v_ae_b01), v_ae_g01), v_ae_o01);
                             float32x4_t s0 = vminq_f32(vminq_f32(vmaxq_f32(vmulq_f32(vsubq_f32(v_hi_top, yv0), v_hi_inv), v_zero),
                                                                  vmaxq_f32(vmulq_f32(yv0, v_lo_inv), v_zero)), v_one);
                             float32x4_t s1 = vminq_f32(vminq_f32(vmaxq_f32(vmulq_f32(vsubq_f32(v_hi_top, yv1), v_hi_inv), v_zero),
@@ -2594,8 +2735,8 @@ static void tbc_render_slice(int rel_y_start, int rel_y_end, int slice_id, void 
                             float uo = 0.5f * (uf + pu[x]);
                             float vo = 0.5f * (vf + pv[x]);
                             pu[x] = uf; pv[x] = vf;
-                            float yv = y_arr[x];
-                            float s_hi = (1.04f - yv) * (1.0f / 0.12f);
+                            float yv = ae_apply01(d, y_arr[x]);
+                            float s_hi = ((d->dbg_hl_clean ? 1.09f : 1.04f) - yv) * (1.0f / 0.12f);
                             if (s_hi < 0.0f) s_hi = 0.0f; else if (s_hi > 1.0f) s_hi = 1.0f;
                             float s_lo = yv * (1.0f / 0.04f);
                             if (s_lo < 0.0f) s_lo = 0.0f; else if (s_lo > 1.0f) s_lo = 1.0f;
@@ -2615,8 +2756,8 @@ static void tbc_render_slice(int rel_y_start, int rel_y_end, int slice_id, void 
                             float uf = (ug[x] + 3.0f * ug[x + 1] + 4.0f * ug[x + 2] + 3.0f * ug[x + 3] + ug[x + 4]) * inv12;
                             float vf = (vg[x] + 3.0f * vg[x + 1] + 4.0f * vg[x + 2] + 3.0f * vg[x + 3] + vg[x + 4]) * inv12;
                             if (is_pal) { pu[x] = uf; pv[x] = vf; }
-                            float yv = y_arr[x];
-                            float s_hi = (1.04f - yv) * (1.0f / 0.12f);
+                            float yv = ae_apply01(d, y_arr[x]);
+                            float s_hi = ((d->dbg_hl_clean ? 1.09f : 1.04f) - yv) * (1.0f / 0.12f);
                             if (s_hi < 0.0f) s_hi = 0.0f; else if (s_hi > 1.0f) s_hi = 1.0f;
                             float s_lo = yv * (1.0f / 0.04f);
                             if (s_lo < 0.0f) s_lo = 0.0f; else if (s_lo > 1.0f) s_lo = 1.0f;
@@ -2644,6 +2785,9 @@ static void tbc_render_slice(int rel_y_start, int rel_y_end, int slice_id, void 
                 const float32x4_t v_kgv   = vdupq_n_f32(148.155f);
                 const float32x4_t v_kbu   = vdupq_n_f32(518.16f);
                 const uint8x8_t   v_a8    = vdup_n_u8(255);
+                const float32x4_t v_ae_b  = vdupq_n_f32(d->ae_valid ? d->ae_black : 0.0f);
+                const float32x4_t v_ae_g  = vdupq_n_f32(d->ae_valid ? d->ae_gain : 1.0f);
+                const float32x4_t v_ae_4  = vdupq_n_f32(4.0f);
                 float32x4_t u0 = vld1q_f32(u_pad), u1 = vld1q_f32(u_pad + 4);
                 float32x4_t v0 = vld1q_f32(v_pad), v1 = vld1q_f32(v_pad + 4);
                 for (int x = 0; x < CVBS_OUT_W; x += 8) {
@@ -2667,6 +2811,8 @@ static void tbc_render_slice(int rel_y_start, int rel_y_end, int slice_id, void 
                     if (!is_warmup) {
                         float32x4_t y0 = vmulq_f32(vld1q_f32(y_arr + x),     v_255);
                         float32x4_t y1 = vmulq_f32(vld1q_f32(y_arr + x + 4), v_255);
+                        y0 = vaddq_f32(vmulq_f32(vsubq_f32(y0, v_ae_b), v_ae_g), v_ae_4);
+                        y1 = vaddq_f32(vmulq_f32(vsubq_f32(y1, v_ae_b), v_ae_g), v_ae_4);
                         uint8x8x4_t bgra;
                         bgra.val[0] = neon_f32x8_to_u8(vfmaq_f32(y0, uo0, v_kbu), vfmaq_f32(y1, uo1, v_kbu));
                         bgra.val[1] = neon_f32x8_to_u8(vfmsq_f32(vfmsq_f32(y0, uo0, v_kgu), vo0, v_kgv),
@@ -2690,7 +2836,7 @@ static void tbc_render_slice(int rel_y_start, int rel_y_end, int slice_id, void 
                         vf = v_out;
                     }
                     if (!is_warmup) {
-                        float yv = y_arr[x] * 255.0f;
+                        float yv = ae_apply(d, y_arr[x] * 255.0f);
                         float r = yv + 290.70f * vf;
                         float g = yv - 100.725f * uf - 148.155f * vf;
                         float b = yv + 518.16f * uf;
@@ -2767,6 +2913,12 @@ static void tbc_render_slice(int rel_y_start, int rel_y_end, int slice_id, void 
                         luma = 0.5f * raw + 0.25f * (rp + rn) - ba;
                     }
                     float y_val = luma * c->y_scale;
+                    /* Auto-level skips FAST_BW: that path is the fixed-point
+                     * max-FPS mono mode, kept bit-exact on purpose. */
+                    if (!is_fast_bw) {
+                        y_val = ae_apply(d, y_val);
+                        if ((x & 3) == 0) ae_bin_add(d, y_val);
+                    }
                     if (is_fast_bw) y_val = (y_val - 4.0f) * (255.0f / 247.0f);
                     uint8_t g8 = clamp_u8(y_val);
                     if (is_quality) {
@@ -2780,6 +2932,7 @@ static void tbc_render_slice(int rel_y_start, int rel_y_end, int slice_id, void 
         if (!is_warmup) c->row_written[y] = 1u;
     }
     c->slice_clr[slice_id & 3] += clr_cnt;
+    ae_finalize(d);
 }
 
 /* 3-core parallel per-line edge snap + sync/blank measurement + raw color burst demodulator!
@@ -3143,6 +3296,8 @@ static void tbc_render_segment_band(fm_cvbs_demod_t *d, const int8_t *bb, uint32
             u_amp_seg = uf_mag / (float)n_bvalid;
             float mean_amp = amp_sum / (float)n_bvalid;
             float seg_coh = u_amp_seg / (mean_amp + 1e-5f);
+            d->dbg_uamp = u_amp_seg;
+            d->dbg_coh  = seg_coh;
 
             if (u_amp_seg > 0.018f && seg_coh > 0.36f && uf_mag > 1e-5f) {
                 /* Smooth Auto-Color-Killer (ADV7280/RapidFIRE style): rolls saturation smoothly
@@ -3238,9 +3393,27 @@ static void tbc_render_segment_band(fm_cvbs_demod_t *d, const int8_t *bb, uint32
         }
     }
     const float  cb_mid_off   = 6.55f * us_to_s;
-    const float  c_gain       = (d->video_mode == CVBS_VMODE_QUALITY ? 2.15f : 2.35f) * chroma_sat * (is_pal ? acc_mul : 1.0f);
+    /* ACC + manual gain knob mirror decode_scanline(): the weak-burst boost was
+     * PAL-only here, so NTSC live decode ran without it (washed chroma + noise
+     * casts on rolled-off bursts). chroma_gain_mul lets the set-chroma-gain knob
+     * A/B chroma level on the live path. */
+    /* 1.30x chroma calibration (synthetic bars decode at 0.77x source amplitude);
+     * mirrors decode_scanline(). ACC + manual gain knob multiply on top. */
+    const float  c_gain       = (d->video_mode == CVBS_VMODE_QUALITY ? 2.80f : 3.05f) * chroma_sat * acc_mul * d->chroma_gain_mul;
     const float  c_scale      = 0.5f * c_gain * inv_video_span;
     const float  y_scale      = 255.0f * inv_video_span;
+    d->dbg_sync_h = frame_sync_h;
+    d->dbg_span   = frame_video_span;
+    d->dbg_sat    = chroma_sat;
+    d->dbg_acc    = acc_mul;
+    d->dbg_cr     = d->click_rate;
+    d->dbg_ok     = seg_color_ok;
+    /* High-luma desat roll bands assume noisy highlights. On clean strong RF the
+     * bright saturated content is trustworthy: camera exposure lifts it into the
+     * roll band and the double roll washes whole bars to white. Same quality
+     * criteria as the confetti-eraser gate. */
+    d->dbg_hl_clean = (d->dbg_coh >= 0.90f && d->click_rate <= 0.020f &&
+                       d->dbg_uamp >= 0.030f) ? 1 : 0;
     if (seg_color_ok && fs < 12000000.0f && fs >= 9000000.0f) tbc_init_sinc12();
 
     d->pal_prev_valid = 0;
@@ -3358,6 +3531,7 @@ typedef struct {
     int pp_y_hi; /* highest exclusive valid row in s_pp_y/u/v */
     int use_tnr;
     int save_tnr;
+    int eraser_on; /* rainbow-confetti eraser active: only on weak/noisy signal */
 } tbc_pp_ctx_t;
 
 /* Pass 1: Clamp 1-px NEON row borders + 16-wide NEON 2D horizontal+vertical rainbow-confetti score */
@@ -3448,7 +3622,11 @@ static void tbc_pp_yuv_slice(int rel_y0, int rel_y1, int slice_id, void *vctx)
 
         /* Multi-row wild RGB-confetti band: only borrow chroma within <= 4 nearby rows (never
          * smear foreign color from 12 rows away onto bright highlights!); otherwise desaturate cleanly! */
-        const int row_chaos = (s_pp_chaos[y] >= 56u) ? 1 : 0;
+        /* The eraser exists for rainbow snow on weak/noisy RF. Its chaos deltas are
+         * absolute plane codes, so on a clean strong signal every saturated row trips
+         * it and whole color rows desaturate (live: top bars void of chroma). Gate it
+         * by signal quality instead: burst coherence high + clicks low + burst present. */
+        const int row_chaos = (c->eraser_on && s_pp_chaos[y] >= 56u) ? 1 : 0;
         int clean_up = -1, clean_dn = -1;
         if (row_chaos) {
             for (int dy = 1; dy <= 4 && y - dy >= min_y; dy++) {
@@ -3595,7 +3773,16 @@ static void tbc_pp_yuv_slice(int rel_y0, int rel_y1, int slice_id, void *vctx)
             int16x8_t y_lo = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(y_out)));
             int16x8_t u_lo = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(u_out))), v_128s);
             int16x8_t v_lo = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(v_out))), v_128s);
-            int16x8_t s_lo = vminq_s16(vmaxq_s16(vshlq_n_s16(vsubq_s16(vdupq_n_s16(253), y_lo), 2), vdupq_n_s16(0)), vdupq_n_s16(64));
+            /* Clean RF: keep chroma through 253 and roll only the last codes; stock
+             * (noisy) roll starts at 237. Same quality gate as the float band. */
+            const uint16x8_t m_hl_clean = vdupq_n_u16(c->d->dbg_hl_clean ? 0xffffu : 0u);
+            const int16x8_t v0_s = vdupq_n_s16(0);
+            const int16x8_t v64_s = vdupq_n_s16(64);
+            const int16x8_t v253 = vdupq_n_s16(253);
+            const int16x8_t v255 = vdupq_n_s16(255);
+            int16x8_t s_lo = vbslq_s16(m_hl_clean,
+                vminq_s16(vmaxq_s16(vshlq_n_s16(vsubq_s16(v255, y_lo), 5), v0_s), v64_s),
+                vminq_s16(vmaxq_s16(vshlq_n_s16(vsubq_s16(v253, y_lo), 2), v0_s), v64_s));
             u_lo = vrshrq_n_s16(vmulq_s16(u_lo, s_lo), 6);
             v_lo = vrshrq_n_s16(vmulq_s16(v_lo, s_lo), 6);
             uint8x8_t r_lo = vqmovun_s16(vaddq_s16(y_lo, vrshrq_n_s16(vmulq_n_s16(v_lo, 181), 7)));
@@ -3605,7 +3792,9 @@ static void tbc_pp_yuv_slice(int rel_y0, int rel_y1, int slice_id, void *vctx)
             int16x8_t y_hi = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(y_out)));
             int16x8_t u_hi = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(u_out))), v_128s);
             int16x8_t v_hi = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(v_out))), v_128s);
-            int16x8_t s_hi = vminq_s16(vmaxq_s16(vshlq_n_s16(vsubq_s16(vdupq_n_s16(253), y_hi), 2), vdupq_n_s16(0)), vdupq_n_s16(64));
+            int16x8_t s_hi = vbslq_s16(m_hl_clean,
+                vminq_s16(vmaxq_s16(vshlq_n_s16(vsubq_s16(v255, y_hi), 5), v0_s), v64_s),
+                vminq_s16(vmaxq_s16(vshlq_n_s16(vsubq_s16(v253, y_hi), 2), v0_s), v64_s));
             u_hi = vrshrq_n_s16(vmulq_s16(u_hi, s_hi), 6);
             v_hi = vrshrq_n_s16(vmulq_s16(v_hi, s_hi), 6);
             uint8x8_t r_hi = vqmovun_s16(vaddq_s16(y_hi, vrshrq_n_s16(vmulq_n_s16(v_hi, 181), 7)));
@@ -3684,7 +3873,7 @@ static void tbc_pp_yuv_slice(int rel_y0, int rel_y1, int slice_id, void *vctx)
                 pu_prev[x] = (uint8_t)uo;
                 pv_prev[x] = (uint8_t)vo;
             }
-            int s_hi = (253 - yo) << 2;
+            int s_hi = c->d->dbg_hl_clean ? ((255 - yo) << 5) : ((253 - yo) << 2);
             if (s_hi < 0) s_hi = 0; else if (s_hi > 64) s_hi = 64;
             int du = ((uo - 128) * s_hi + 32) >> 6;
             int dv = ((vo - 128) * s_hi + 32) >> 6;
@@ -3731,7 +3920,8 @@ static void tbc_quality_postprocess_band(fm_cvbs_demod_t *d, int active_h,
         pv[-1] = pv[0]; pv[CVBS_OUT_W] = pv[CVBS_OUT_W - 1];
     }
 
-    tbc_pp_ctx_t pctx = { d, active_h, out_y0, pp_y_lo, pp_y_hi, use_tnr, save_tnr };
+    const int eraser_on = (d->click_rate > 0.020f || d->dbg_coh < 0.50f || d->dbg_uamp < 0.030f) ? 1 : 0;
+    tbc_pp_ctx_t pctx = { d, active_h, out_y0, pp_y_lo, pp_y_hi, use_tnr, save_tnr, eraser_on };
     int span = out_y1 - out_y0;
     if (d->parfor && span >= 24) {
         d->parfor(span, tbc_pp_chaos_slice, &pctx);
@@ -3739,6 +3929,16 @@ static void tbc_quality_postprocess_band(fm_cvbs_demod_t *d, int active_h,
     } else {
         tbc_pp_chaos_slice(0, span, 0, &pctx);
         tbc_pp_yuv_slice(0, span, 0, &pctx);
+    }
+    {
+        uint16_t cmax = 0u;
+        int crows = 0;
+        for (int y = pp_y_lo; y < pp_y_hi && y < CVBS_OUT_H_MAX; y++) {
+            if (s_pp_chaos[y] > cmax) cmax = s_pp_chaos[y];
+            if (s_pp_chaos[y] >= 56u) crows++;
+        }
+        d->dbg_chaos_max  = (float)cmax;
+        d->dbg_chaos_rows = crows;
     }
     if (save_tnr && out_y1 >= active_h) s_prev_valid_h = active_h;
 }

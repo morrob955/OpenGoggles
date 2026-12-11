@@ -107,6 +107,22 @@ typedef struct {
     float    chroma_inst_amp;
     float    porch_noise_amp;  /* IIR porch noise floor at fsc (mono-source reference) */
     float    chroma_rot;       /* debug: chroma reference axis rotation, radians (0 = stock) */
+    float    chroma_gain_mul;  /* debug: manual chroma gain multiplier (1 = stock, ACC applies on top) */
+    float    chroma_vsign_mul; /* V (R-Y) polarity flip: -1 for VTX chains that invert R-Y vs standard */
+    /* Fast auto-exposure (auto-level): luma percentiles of the last render
+     * group re-anchor black/white so bright->dark scene moves converge in a
+     * couple of fields. Full-range sources pass through untouched. */
+    int      ae_on;
+    int      ae_valid;
+    float    ae_black, ae_gain;
+    uint32_t ae_hist[32];
+    uint32_t ae_n;
+    /* debug telemetry: last TBC-segment estimator state, printed on the perf line */
+    float    dbg_sync_h, dbg_span, dbg_uamp, dbg_coh, dbg_sat, dbg_acc, dbg_cr;
+    float    dbg_chaos_max;
+    float    dbg_stg0, dbg_stg1, dbg_stg2; /* chroma stage magnitudes: c_diff, post-LPF, final */
+    double   dbg_stg_n;
+    int      dbg_chaos_rows, dbg_hl_clean, dbg_ok;
     /* 4th-order Butterworth chroma LPF (2 biquad sections, Q = 0.5412 / 1.3066):
      * suppresses luma->chroma leakage (luma HF around fsc folding into U/V).
      * fc <= 0 bypasses (keeps the legacy 7-tap boxcar only). */
@@ -170,6 +186,9 @@ void fm_cvbs_init(fm_cvbs_demod_t *d, uint32_t sample_rate_hz, int enable_color)
 void fm_cvbs_set_standard(fm_cvbs_demod_t *d, cvbs_std_t std);
 void fm_cvbs_set_chroma_rot(fm_cvbs_demod_t *d, float rot_rad);
 void fm_cvbs_set_chroma_lpf(fm_cvbs_demod_t *d, float fc_mhz);
+void fm_cvbs_set_chroma_gain(fm_cvbs_demod_t *d, float mul);
+void fm_cvbs_set_chroma_vsign(fm_cvbs_demod_t *d, float s);
+void fm_cvbs_set_auto_level(fm_cvbs_demod_t *d, int on);
 void fm_cvbs_set_video_mode(fm_cvbs_demod_t *d, cvbs_vmode_t mode);
 void fm_cvbs_set_deinterlace(fm_cvbs_demod_t *d, cvbs_deint_t mode);
 void fm_cvbs_notify_discontinuity(fm_cvbs_demod_t *d);

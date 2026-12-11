@@ -299,6 +299,20 @@ static double compute_luma_psnr(const uint32_t *ref, const uint32_t *got)
     return compute_luma_psnr_dy(ref, got, 0);
 }
 
+/* Mean decoded luma over the active video region (auto-level checks). */
+static double mean_luma_region(const uint32_t *fb)
+{
+    double s = 0.0;
+    int n = 0;
+    for (int y = 24; y < 216; y += 2) {
+        for (int x = 20; x < 620; x += 2) {
+            s += (double)((fb[y * 640 + x] >> 16) & 0xff);
+            n++;
+        }
+    }
+    return n ? s / (double)n : 0.0;
+}
+
 static double compute_best_dy_psnr(const uint32_t *ref, const uint32_t *got, int *out_dy)
 {
     double best = -1.0;
@@ -427,12 +441,30 @@ int main(int argc, char **argv)
             }
         }
         if (nrot == 0) { rotlist[0] = 0.0f; nrot = 1; }
+        /* ODJI_CHROMA_GAIN: comma list of chroma gain multipliers (1 = stock).
+         * Applied on top of ACC; mirrors the live set-chroma-gain knob. */
+        float gainlist[16];
+        int ngain = 0;
+        const char *gains = getenv("ODJI_CHROMA_GAIN");
+        if (gains) {
+            char tmp[160];
+            strncpy(tmp, gains, sizeof tmp - 1);
+            tmp[sizeof tmp - 1] = 0;
+            char *tok = strtok(tmp, ",");
+            while (tok && ngain < 16) {
+                gainlist[ngain++] = (float)atof(tok);
+                tok = strtok(NULL, ",");
+            }
+        }
+        if (ngain == 0) { gainlist[0] = 1.0f; ngain = 1; }
         static const char *kn[4] = { "phase", "iq8", "bb8", "iq16" };
         for (int ki = 0; ki < 4; ki++) {
             for (int ri = 0; ri < nrot; ri++) {
+              for (int gi = 0; gi < ngain; gi++) {
                 fm_cvbs_demod_t d;
                 fm_cvbs_init(&d, ofs, 1);
                 fm_cvbs_set_chroma_rot(&d, rotlist[ri]);
+                fm_cvbs_set_chroma_gain(&d, gainlist[gi]);
                 int fields = 0;
                 /* count is complex-sample count, not bytes: i8 IQ = 2 B/sample,
                  * i16 IQ = 4 B/sample, phase/bb = 1 B/sample */
@@ -441,8 +473,10 @@ int main(int argc, char **argv)
                 else if (ki == 2) fields = fm_cvbs_process_bb_i8(&d, obuf, (uint32_t)osz);
                 else fields = fm_cvbs_process_i16(&d, (const int16_t *)obuf, (uint32_t)osz / 4u);
                 int deg = (int)(rotlist[ri] * 57.29578f + (rotlist[ri] < 0.0f ? -0.5f : 0.5f));
+                int g10 = (int)(gainlist[gi] * 10.0f + (gainlist[gi] < 0.0f ? -0.5f : 0.5f));
                 char path[160];
-                snprintf(path, sizeof path, "odji_off_%s_r%d.ppm", kn[ki], deg);
+                if (g10 == 10) snprintf(path, sizeof path, "odji_off_%s_r%d.ppm", kn[ki], deg);
+                else           snprintf(path, sizeof path, "odji_off_%s_r%d_g%d.ppm", kn[ki], deg, g10);
                 FILE *pf = fopen(path, "wb");
                 if (pf) {
                     fprintf(pf, "P6\n%d %d\n255\n", CVBS_OUT_W, d.out_h);
@@ -456,8 +490,9 @@ int main(int argc, char **argv)
                     }
                     fclose(pf);
                 }
-                printf("offline %s rot=%d: fields=%d out_h=%d -> %s\n",
-                       kn[ki], deg, fields, d.out_h, path);
+                printf("offline %s rot=%d gain=%.1f: fields=%d out_h=%d -> %s\n",
+                       kn[ki], deg, gainlist[gi], fields, d.out_h, path);
+              }
             }
         }
         return 0;
@@ -551,24 +586,66 @@ int main(int argc, char **argv)
     /* Test 4: AP FM-S8 route — integer phase LUT + E3T baseband pipeline */
     {
         uint32_t nsamp = 0;
-        int16_t *iq = synthesize_ntsc_fm_iq(ref_img, 15360000u, 3, 25.0f, 180000.0f, 4000000.0f, 1, &nsamp);
+        uint32_t fs4 = (uint32_t)(getenv("ODJI_SYNTH_FS") ? atoi(getenv("ODJI_SYNTH_FS")) : 15360000);
+        int16_t *iq = synthesize_ntsc_fm_iq(ref_img, fs4, 3, 25.0f, 180000.0f, 4000000.0f, 1, &nsamp);
         int8_t *ph = iq_to_fm_s8(iq, nsamp);
+        /* ODJI_UP15: rational x3/2 phase upsample (unwrap + Catmull-Rom) to move the
+         * demodulator off low rates where the chroma chain collapses. Mirrors the
+         * planned daemon-side fix. */
+        const int up15 = (getenv("ODJI_UP15") != NULL);
+        int8_t *ph_use = ph;
+        uint32_t n_use = nsamp;
+        uint32_t fs_proc = fs4;
+        int8_t *ph_up = NULL;
+        if (up15) {
+            const int nu = (int)(nsamp + nsamp / 2);
+            int32_t *unw = malloc((size_t)nsamp * sizeof(int32_t));
+            ph_up = malloc((size_t)nu);
+            int32_t acc = ph[0];
+            unw[0] = acc;
+            for (uint32_t i = 1; i < nsamp; i++) {
+                int dd = (int)ph[i] - (int)ph[i - 1];
+                if (dd > 128) dd -= 256; else if (dd < -128) dd += 256;
+                acc += dd;
+                unw[i] = acc;
+            }
+            for (int k = 0; k < nu; k++) {
+                double fp = k * (2.0 / 3.0);
+                int t = (int)fp;
+                if (t < 1) t = 1;
+                if (t > (int)nsamp - 3) t = (int)nsamp - 3;
+                double f = fp - t;
+                double y0 = unw[t - 1], y1 = unw[t], y2 = unw[t + 1], y3 = unw[t + 2];
+                double v = y1 + 0.5 * f * ((y2 - y0) + f * (2.0 * y0 - 5.0 * y1 + 4.0 * y2 - y3
+                             + f * (3.0 * (y1 - y2) + (y3 - y0))));
+                ph_up[k] = (int8_t)((int)v);
+            }
+            free(unw);
+            ph_use = ph_up;
+            n_use = (uint32_t)nu;
+            fs_proc = fs4 * 3 / 2;
+        }
         const char *dump_ph = getenv("ODJI_DUMP_PHASE");
         if (dump_ph) {
             FILE *df = fopen(dump_ph, "wb");
-            if (df) { fwrite(ph, 1, nsamp, df); fclose(df); }
+            if (df) { fwrite(ph_use, 1, n_use, df); fclose(df); }
         }
         fm_cvbs_demod_t d;
-        fm_cvbs_init(&d, 15360000u, 1);
+        fm_cvbs_init(&d, fs_proc, 1);
 
         double t0 = now_ms();
-        int fields = fm_cvbs_process_phase_i8(&d, ph, nsamp);
+        int fields = fm_cvbs_process_phase_i8(&d, ph_use, n_use);
         double dt = now_ms() - t0;
         double psnr = compute_luma_psnr(ref_img, d.fb);
         double ms_per_field = dt / 3.0;
 
         printf("TEST4 15.36M AP8 LUT PHASE:          fields=%d hsync=%u vsync=%u color=%d psnr=%.2fdB time=%.2fms/field (%.1f fps)\n",
                fields, d.hsync_count, d.vsync_count, d.color_locked, psnr, ms_per_field, 1000.0 / ms_per_field);
+        if (d.dbg_stg_n > 0.0) {
+            double nn = d.dbg_stg_n;
+            printf("STG fs=%u c_diff=%g post_lpf=%g final=%g\n", fs_proc,
+                   d.dbg_stg0 / nn, d.dbg_stg1 / nn, d.dbg_stg2 / nn);
+        }
         if (fields < 2 || d.hsync_count < 550 || d.vsync_count < 1 || psnr < 18.0) {
             fprintf(stderr, "FAIL TEST4\n");
             failures++;
@@ -2300,6 +2377,55 @@ int main(int argc, char **argv)
         free(paused_bb);
         free(ph);
         free(iq);
+    }
+
+    /* Test 21: fast auto-level (auto-exposure). A dim scene must re-anchor
+     * (mean luma up >= 25 codes within two fields); a full-range ramp must
+     * pass through untouched (|diff| <= 6). */
+    {
+        uint32_t dim_img[640 * 240], fr_img[640 * 240];
+        for (int i = 0; i < 640 * 240; i++) {
+            uint32_t c = ref_img[i];
+            dim_img[i] = 0xff000000u | ((((c >> 16) & 0xff) * 35 / 100) << 16) |
+                        ((((c >> 8) & 0xff) * 35 / 100) << 8) |
+                        ((c & 0xff) * 35 / 100);
+        }
+        for (int y = 0; y < 240; y++) {
+            for (int x = 0; x < 640; x++) {
+                int g = (x * 255) / 639;
+                fr_img[y * 640 + x] = 0xff000000u |
+                    ((uint32_t)g << 16) | ((uint32_t)g << 8) | (uint32_t)g;
+            }
+        }
+        double dim_off = 0, dim_on = 0, fr_off = 0, fr_on = 0;
+        for (int k = 0; k < 2; k++) {
+            const uint32_t *img = k ? fr_img : dim_img;
+            uint32_t nsamp = 0;
+            int16_t *iq = synthesize_ntsc_fm_iq(img, 15360000u, 3, 25.0f,
+                                                180000.0f, 4000000.0f, 0, &nsamp);
+            int8_t *ph = iq_to_fm_s8(iq, nsamp);
+            fm_cvbs_demod_t d_off, d_on;
+            fm_cvbs_init(&d_off, 15360000u, 1);
+            fm_cvbs_init(&d_on, 15360000u, 1);
+            fm_cvbs_set_video_mode(&d_off, CVBS_VMODE_QUALITY);
+            fm_cvbs_set_video_mode(&d_on, CVBS_VMODE_QUALITY);
+            fm_cvbs_set_auto_level(&d_on, 1);
+            for (int f = 0; f < 2; f++) {
+                fm_cvbs_decode_field_tbc_i8(&d_off, ph + 80000u + (uint32_t)f * 262144u, 262144u);
+                fm_cvbs_decode_field_tbc_i8(&d_on,  ph + 80000u + (uint32_t)f * 262144u, 262144u);
+            }
+            if (k) { fr_off = mean_luma_region(d_off.fb); fr_on = mean_luma_region(d_on.fb); }
+            else   { dim_off = mean_luma_region(d_off.fb); dim_on = mean_luma_region(d_on.fb); }
+            free(ph);
+            free(iq);
+        }
+        printf("TEST21 FAST AUTO-LEVEL:               dim(off=%.1f on=%.1f d=%+.1f) full(off=%.1f on=%.1f d=%+.1f)\n",
+               dim_off, dim_on, dim_on - dim_off, fr_off, fr_on, fr_on - fr_off);
+        if (!(dim_on - dim_off >= 25.0) || !(dim_off < 130.0) ||
+            !(fabs(fr_on - fr_off) <= 6.0)) {
+            fprintf(stderr, "FAIL TEST21 (fast auto-level)\n");
+            failures++;
+        }
     }
 
     if (ppm_out) {

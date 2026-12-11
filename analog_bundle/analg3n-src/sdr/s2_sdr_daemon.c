@@ -76,6 +76,7 @@ typedef unsigned long      size_t;
 #define O_CREAT           0100
 #define O_EXCL            0200
 #define O_TRUNC           01000
+#define O_APPEND          02000
 #define O_DIRECTORY       040000
 #define SEEK_SET          0
 #define SEEK_END          2
@@ -179,6 +180,9 @@ struct __attribute__((packed)) odji_rsp {
 #define PATH_SCAN_TXT    ODJI_DIR "/scan-results.txt"
 #define PATH_ANALOG_CONF ODJI_DIR "/analog.conf"
 #define PATH_ANALOG_CONF_NEW ODJI_DIR "/analog.conf.new"
+/* Per-unit demod tuning (V-polarity etc.): survives daemon restarts, device-local only. */
+#define PATH_TUNE_CONF ODJI_DIR "/analog-tune.conf"
+#define PATH_TUNE_CONF_NEW ODJI_DIR "/analog-tune.conf.new"
 #define PATH_RF_SWITCH   ODJI_DIR "/s2_rf_switch.sh"
 #define PATH_RF_SWITCH_V "/vendor/odji/s2_rf_switch.sh"
 #define PATH_CANVAS_BIN  "/tmp/odji-sdr-canvas.bin"
@@ -692,6 +696,129 @@ static u8  g_iq_buf[ANALOG_IQ_BYTES]; /* I/Q or int8 FM baseband receive buffer 
 static s16 g_demod_iq[245760 * 2];    /* DC-centered de-interleaved I/Q for legacy path */
 static fm_cvbs_demod_t g_demod;
 static int g_demod_inited;
+/* Rational phase/I/Q upsample: the Sparrow2 hook delivers 10.24 MSPS (7.68 for PAL),
+ * where the chroma chain collapses (synthetic bars decode at 0.01-0.2x reference).
+ * Upsample x3/2 (or x2) to the proven 15.36 MSPS before fm_cvbs_process_i8. */
+static u32 g_up_num = 1u;
+static u32 g_up_den = 1u;
+static u32 g_input_fs = 10240000u;
+/* Experiment switch: 1 = decode every window with full-field TBC at the hook rate
+ * (no slice promotion, no upsample). 0 = slice path with baseband upsample. */
+static u32 g_force_fullfield = 1u;
+static s8  g_up_iq[426112]; /* baseband upsample buffer: PAL field 212992 B x2 + margin */
+
+/* ---- Per-unit demod tuning, persisted in analog-tune.conf ----
+ * The live VTX/camera chain inverts V (R-Y) polarity vs standard NTSC on this unit,
+ * so hues render complementarily until set-chroma-vsign -1 is applied. The knob is
+ * device-local hardware calibration, not a code default: synthetic sources stay
+ * standard. Commands through analog.cmd update the conf; daemon start and every
+ * fm_cvbs re-init replay it so a restart never loses the calibration. */
+static char g_tune_buf[1024];
+static int  g_tune_len = 0;
+
+static void tune_apply_one(const char *line)
+{
+    if (starts_with(line, "set-chroma-vsign ")) {
+        fm_cvbs_set_chroma_vsign(&g_demod, (float)parse_dec(line + 17));
+    } else if (starts_with(line, "set-chroma-gain ")) {
+        fm_cvbs_set_chroma_gain(&g_demod, parse_dec(line + 16) * 0.1f);
+    } else if (starts_with(line, "set-chroma-rot ")) {
+        fm_cvbs_set_chroma_rot(&g_demod, parse_dec(line + 15) * 0.0174532925f);
+    } else if (starts_with(line, "set-chroma-lpf ")) {
+        fm_cvbs_set_chroma_lpf(&g_demod, (float)parse_dec(line + 15));
+    } else if (starts_with(line, "set-fullfield ")) {
+        g_force_fullfield = parse_dec(line + 14) ? 1u : 0u;
+    } else if (starts_with(line, "set-auto-level ")) {
+        fm_cvbs_set_auto_level(&g_demod, parse_dec(line + 15) ? 1 : 0);
+    }
+}
+
+static void tune_conf_apply_buf(void)
+{
+    char *line = g_tune_buf;
+    while (*line) {
+        char *nl = line;
+        while (*nl && *nl != '\n' && *nl != '\r') nl++;
+        char saved = *nl;
+        *nl = 0;
+        if (*line) tune_apply_one(line);
+        if (saved == 0) break;
+        *nl = saved;
+        line = nl;
+        while (*line == '\n' || *line == '\r') line++;
+    }
+}
+
+/* Product default on top of the library init: fast auto-level ON (the demod
+ * library ships it OFF so synthetic reference suites stay bit-exact).
+ * set-auto-level in analog-tune.conf replays after this and overrides. */
+static void demod_init_defaults(fm_cvbs_demod_t *d, u32 fs, int color)
+{
+    fm_cvbs_init(d, fs, color);
+    fm_cvbs_set_auto_level(d, 1);
+}
+
+/* Append-only: replay applies lines in order (last wins per key), so repeated
+ * commands are harmless duplicates. A read-modify-write put proved unreliable
+ * against concurrent/interleaved writers; cleanup is cosmetic, never required. */
+static void tune_conf_put_from_line(const char *line)
+{
+    char tmp[128];
+    char *o = tmp;
+    o = buf_str(o, line);
+    *o++ = '\n';
+    *o = 0;
+    s64 fd = sys_open(PATH_TUNE_CONF, O_WRONLY | O_CREAT | O_APPEND, 0666);
+    if (fd < 0) return;
+    sys_write((int)fd, tmp, (size_t)(o - tmp));
+    sys_close((int)fd);
+    /* keep the in-memory mirror in sync so a mid-run re-init dedup cannot drop it */
+    size_t cur = (size_t)g_tune_len;
+    size_t add = (size_t)(o - tmp);
+    if (cur + add + 1u < sizeof(g_tune_buf)) {
+        for (size_t k = 0; k < add; k++) g_tune_buf[cur + k] = tmp[k];
+        g_tune_buf[cur + add] = 0;
+        g_tune_len = (int)(cur + add);
+    }
+}
+
+static float catmull4(const float *y, float f)
+{
+    return y[1] + 0.5f * f * ((y[2] - y[0]) + f * (2.0f * y[0] - 5.0f * y[1] + 4.0f * y[2] - y[3]
+               + f * (3.0f * (y[1] - y[2]) + (y[3] - y[0]))));
+}
+
+/* Rational cubic upsample of the int8 FM baseband (post-discriminator CVBS) from the
+ * hook rate to the decoder rate. The decoder's chroma chain collapses at 7.68/10.24 MSPS
+ * (synthetic bars 0.01-0.2x reference) and is clean at 15.36; baseband is a real signal,
+ * so cubic interpolation is safe here (unlike FM Cartesian I/Q). */
+static u32 up_baseband(const s8 *in, u32 n_in, s8 *out)
+{
+    const u32 num = g_up_num;
+    const u32 den = g_up_den;
+    if (num == den || n_in < 4u) {
+        for (u32 i = 0; i < n_in; i++) out[i] = in[i];
+        return n_in;
+    }
+    u32 n_out = (n_in * num) / den;
+    const u32 cap = (u32)sizeof(g_up_iq);
+    if (n_out > cap) n_out = cap;
+    for (u32 k = 0; k < n_out; k++) {
+        u32 fn = k * den;
+        u32 t = fn / num;                 /* input sample just below output coord */
+        if (t < 1u) t = 1u;
+        if (t > n_in - 3u) t = n_in - 3u;
+        float fr = (float)(fn - t * num) / (float)num;
+        float y[4];
+        y[0] = (float)in[t - 1u];
+        y[1] = (float)in[t];
+        y[2] = (float)in[t + 1u];
+        y[3] = (float)in[t + 2u];
+        float v = catmull4(y, fr);
+        out[k] = (s8)(v > 127.0f ? 127.0f : (v < -128.0f ? -128.0f : v));
+    }
+    return n_out;
+}
 static u32 g_iq_dump_req;            /* one-shot: dump live demod-input I/Q (debug) */
 static int g_aspect_16_9  = 0;        /* 0 = 4:3 native FPV (480x360), 1 = 16:9 widescreen (640x360) */
 static volatile int g_show_banner = 0; /* 0 = hide top debug bar (default), 1 = show top 16 px OSD bar */
@@ -1405,7 +1532,7 @@ static s32 process_raw_iq_field_i8(const s8 *iq8, u32 nbytes, u32 pk_iq, u32 ant
 {
     u32 nsamps = nbytes >> 1; /* 2 bytes (I:s8, Q:s8) per complex sample */
     if (!g_demod_inited) {
-        fm_cvbs_init(&g_demod, 15360000u, 1);
+        demod_init_defaults(&g_demod, 15360000u, 1);
         g_demod.invert_fm = g_invert_fm;
         g_demod_inited = 1;
         g_nolock_streak = 0;
@@ -1611,7 +1738,7 @@ static s32 process_iq_frame(const u8 *raw, u32 nbytes, u32 ant_sel, int single_a
     int cvbs_ok = 0;
     if (single_ant && npairs <= 245760u && rms_x10 >= 800u) {
         if (!g_demod_inited) {
-            fm_cvbs_init(&g_demod, 15360000u, 1);
+            demod_init_defaults(&g_demod, 15360000u, 1);
             g_demod_inited = 1;
         }
         s64 full_si = 0, full_sq = 0;
@@ -2545,8 +2672,22 @@ static int bb_wait_for_wr(u64 target, u32 expected_epoch)
 static void demod_ensure_config(u32 vmode, int reset_demod, u32 ant_sel)
 {
     u32 want_fs = (vmode == 1u) ? 7680000u : 10240000u;
-    if (reset_demod || !g_demod_inited || g_demod.sample_rate_hz != want_fs) {
-        fm_cvbs_init(&g_demod, want_fs, vmode != 1u);
+    g_input_fs = want_fs;
+    u32 tgt_fs = want_fs;
+    if (g_force_fullfield) {
+        tgt_fs = want_fs;
+        g_up_num = 1u;
+        g_up_den = 1u;
+    } else if (want_fs < 15360000u) {
+        tgt_fs = 15360000u;
+        if (want_fs == 7680000u) { g_up_num = 2u; g_up_den = 1u; }
+        else                     { g_up_num = 3u; g_up_den = 2u; }
+    } else {
+        g_up_num = 1u;
+        g_up_den = 1u;
+    }
+    if (reset_demod || !g_demod_inited || g_demod.sample_rate_hz != tgt_fs) {
+        demod_init_defaults(&g_demod, tgt_fs, vmode != 1u);
         fm_cvbs_set_video_mode(&g_demod, (cvbs_vmode_t)vmode);
         fm_cvbs_set_parfor(&g_demod, g_par_ok ? parfor_dispatch : NULL);
         g_demod.invert_fm = g_invert_fm;
@@ -2562,6 +2703,7 @@ static void demod_ensure_config(u32 vmode, int reset_demod, u32 ant_sel)
             g_ant_probe_idx = 0u;
             g_ant_probe_rem = (ant_sel == 0u) ? 1u : 0u; /* single 4 ms 4-antenna fast diversity probe! */
         }
+        if (g_tune_len > 0) tune_conf_apply_buf(); /* fm_cvbs_init reset knobs: replay unit calibration */
     } else {
         if (g_demod.invert_fm != g_invert_fm) g_demod.invert_fm = g_invert_fm;
         if (g_demod.video_mode != (cvbs_vmode_t)vmode) {
@@ -2714,7 +2856,8 @@ static void demod_worker_main(void)
             const int y0         = next_slice * strip_h;
             const int is_last_st = (next_slice == num_strips - 1) ? 1 : 0;
             const int y1         = is_last_st ? active_h : ((next_slice + 1) * strip_h);
-            const double L       = g_demod.tbc_L_exact;
+            /* Ring coordinates are INPUT-rate samples; tbc_L_exact is decoder-rate. */
+            const double L       = g_demod.tbc_L_exact * (double)g_up_den / (double)g_up_num;
             /* Alternating 262/263 (NTSC = 525/frame) or 312/313 (PAL = 625/frame) on interlaced cameras,
              * and constant 262/312 on progressive 240p/288p cameras: 0.00-line cumulative V-sync drift! */
             const int is_il      = (g_demod.interlaced_score >= 2) ? 1 : 0;
@@ -2787,7 +2930,14 @@ static void demod_worker_main(void)
             u32 h_before = g_demod.hsync_count;
             u32 c_before = g_demod.color_lines_count;
             double v_rel = stream_vsync_abs - (double)win_start;
-            int sl_ok = fm_cvbs_decode_strip_tbc_i8(&g_demod, (const s8 *)g_slice_buf, win_len,
+            const s8 *slice_in = (const s8 *)g_slice_buf;
+            u32 slice_n = win_len;
+            if (g_up_num != g_up_den) {
+                slice_n = up_baseband((const s8 *)g_slice_buf, win_len, g_up_iq);
+                slice_in = (const s8 *)g_up_iq;
+                v_rel *= (double)g_up_num / (double)g_up_den;
+            }
+            int sl_ok = fm_cvbs_decode_strip_tbc_i8(&g_demod, slice_in, slice_n,
                                                     next_slice, num_strips, &v_rel);
             u64 t_dec1 = now_us();
 
@@ -2801,7 +2951,7 @@ static void demod_worker_main(void)
                 u64 ep_st  = __atomic_load_n(&g_bb_epoch_start_wr, __ATOMIC_ACQUIRE);
                 double post_floor = (double)win_end - 2.0 * L;
                 if (post_floor < (double)ep_st) post_floor = (double)ep_st;
-                double new_v = (double)win_start + v_rel;
+                double new_v = (double)win_start + v_rel * (double)g_up_den / (double)g_up_num;
                 while (new_v + (double)(first_act + active_h + 2.5) * L < post_floor + (double)strip_h * L) {
                     new_v += (double)((is_pal ? 312 : 262) + (is_il ? (field_odd & 1) : 0)) * L;
                     field_odd ^= 1;
@@ -2889,6 +3039,26 @@ static void demod_worker_main(void)
                 slice_locked = 0;
                 s_resync_cnt++;
                 s_decfail_cnt++;
+                if ((s_decfail_cnt & 15u) == 0u) {
+                    static char dfb[192];
+                    char *dp = dfb;
+                    dp = buf_str(dp, "[df] err=");
+                    dp = buf_u64(dp, (u64)g_demod.tbc_last_err);
+                    dp = buf_str(dp, " val=");
+                    dp = buf_u64(dp, (u64)g_demod.tbc_last_err_val);
+                    dp = buf_str(dp, " sl=");
+                    dp = buf_u64(dp, (u64)next_slice);
+                    dp = buf_str(dp, " vrel=");
+                    dp = buf_s64(dp, (s64)(v_rel * 1000.0));
+                    dp = buf_str(dp, " n=");
+                    dp = buf_u64(dp, (u64)win_len);
+                    dp = buf_str(dp, " nun=");
+                    dp = buf_u64(dp, (u64)slice_n);
+                    dp = buf_str(dp, " Lx=");
+                    dp = buf_s64(dp, (s64)(g_demod.tbc_L_exact));
+                    dp = buf_str(dp, "\n");
+                    err_str(dfb);
+                }
                 continue;
             }
             strip_miss_streak = 0;
@@ -2945,7 +3115,7 @@ static void demod_worker_main(void)
                 u64 ep_st  = __atomic_load_n(&g_bb_epoch_start_wr, __ATOMIC_ACQUIRE);
                 double post_floor = (double)win_end - 2.0 * L;
                 if (post_floor < (double)ep_st) post_floor = (double)ep_st;
-                double new_v = (double)win_start + v_rel;
+                double new_v = (double)win_start + v_rel * (double)g_up_den / (double)g_up_num;
                 while (new_v + (double)(first_act + active_h + 2.5) * L < post_floor + (double)strip_h * L) {
                     new_v += (double)((is_pal ? 312 : 262) + (is_il ? (field_odd & 1) : 0)) * L;
                     field_odd ^= 1;
@@ -2994,7 +3164,8 @@ static void demod_worker_main(void)
                         skipped_fields_consec++;
                     }
                     int step_il = (g_demod.interlaced_score >= 2) ? (field_odd & 1) : 0;
-                    stream_vsync_abs += (double)((is_pal ? 312 : 262) + step_il) * g_demod.tbc_L_exact;
+                    stream_vsync_abs += (double)((is_pal ? 312 : 262) + step_il) * g_demod.tbc_L_exact
+                                           * (double)g_up_den / (double)g_up_num;
                     field_odd ^= 1;
                     next_slice = 0;
                 } else {
@@ -3026,7 +3197,7 @@ static void demod_worker_main(void)
             s_slice_ok_cnt++;
             if ((++s_perf_cnt & 255u) == 0u) {
                 u64 fc = s_flip_cnt ? (u64)s_flip_cnt : 1ULL;
-                char pb[256], *pp = pb;
+                char pb[400], *pp = pb;
                 pp = buf_str(pp, "[perf] mode=SYNC4 vm="); pp = buf_u64(pp, (u64)cur_vmode);
                 pp = buf_str(pp, " di="); pp = buf_u64(pp, (u64)g_demod.deinterlace_mode);
                 pp = buf_str(pp, " il="); pp = buf_u64(pp, (u64)g_demod.interlaced_score);
@@ -3048,6 +3219,16 @@ static void demod_worker_main(void)
                 pp = buf_str(pp, " drn="); pp = buf_u64(pp, (u64)(txd & 63u));
                 pp = buf_str(pp, " pf="); pp = buf_u64(pp, (u64)__atomic_load_n(&g_bb_iq_pref, __ATOMIC_RELAXED));
                 pp = buf_str(pp, " usb_ms="); pp = buf_u64(pp, (u64)__atomic_load_n(&g_bb_usb_ms, __ATOMIC_RELAXED));
+                pp = buf_str(pp, " dbg syn=");  pp = buf_s64(pp, (s64)(g_demod.dbg_sync_h * 1000.0f));
+                pp = buf_str(pp, " span=");     pp = buf_s64(pp, (s64)(g_demod.dbg_span * 1000.0f));
+                pp = buf_str(pp, " uamp=");     pp = buf_s64(pp, (s64)(g_demod.dbg_uamp * 1000.0f));
+                pp = buf_str(pp, " coh=");      pp = buf_s64(pp, (s64)(g_demod.dbg_coh * 1000.0f));
+                pp = buf_str(pp, " sat=");      pp = buf_s64(pp, (s64)(g_demod.dbg_sat * 1000.0f));
+                pp = buf_str(pp, " acc=");      pp = buf_s64(pp, (s64)(g_demod.dbg_acc * 1000.0f));
+                pp = buf_str(pp, " cr=");       pp = buf_s64(pp, (s64)(g_demod.dbg_cr * 1000.0f));
+                pp = buf_str(pp, " chmx=");     pp = buf_u64(pp, (u64)g_demod.dbg_chaos_max);
+                pp = buf_str(pp, " chxr=");     pp = buf_u64(pp, (u64)g_demod.dbg_chaos_rows);
+                pp = buf_str(pp, " ok=");       pp = buf_u64(pp, (u64)g_demod.dbg_ok);
                 *pp++ = '\n';
                 sys_write(1, pb, (size_t)(pp - pb));
                 s_sum_dec_us = s_sum_ren_us = s_sum_rf2shm_us = 0ULL;
@@ -3085,7 +3266,13 @@ static void demod_worker_main(void)
         }
         u32 v_before = g_demod.vsync_count;
         u32 c_before = g_demod.color_lines_count;
-        int tbc_ok   = fm_cvbs_decode_field_tbc_i8(&g_demod, (const s8 *)g_slice_buf, field_b);
+        const s8 *fb_in = (const s8 *)g_slice_buf;
+        u32 fb_n = field_b;
+        if (g_up_num != g_up_den) {
+            fb_n = up_baseband((const s8 *)g_slice_buf, field_b, g_up_iq);
+            fb_in = (const s8 *)g_up_iq;
+        }
+        int tbc_ok   = fm_cvbs_decode_field_tbc_i8(&g_demod, fb_in, fb_n);
         u64 t_dec1   = now_us();
         u64 dec_us   = t_dec1 - t_dec0;
         u64 ren_us   = 0ULL;
@@ -3123,16 +3310,21 @@ static void demod_worker_main(void)
             /* Transition immediately into Pause-Immune 4-Strip Beam-Racing on verified V-sync lock!
              * Enforce seg_floor >= win_start + tbc_last_seg_lo so the first strip NEVER reaches
              * backwards across a Sparrow2 pause into pre-pause bytes! */
-            if (g_demod.tbc_has_vsync && g_demod.tbc_L_exact > 200.0 && g_demod.tbc_last_seg_lo >= 0.0) {
+            if (g_demod.tbc_has_vsync && g_demod.tbc_L_exact > 200.0 && g_demod.tbc_last_seg_lo >= 0.0
+                && !g_force_fullfield) {
                 const int num_strips = 4;
                 const int is_pal     = (g_demod.detected_std == CVBS_STD_PAL) ? 1 : 0;
                 const int first_act  = is_pal ? 23  : 20;
                 const int active_h   = is_pal ? 288 : 240;
                 const int strip_h    = active_h / num_strips;
-                const double L       = g_demod.tbc_L_exact;
-                double v_abs         = (double)win_start + g_demod.tbc_vsync_off;
+                /* Ring coordinates are INPUT-rate samples; tbc_L_exact, tbc_vsync_off and
+                 * tbc_last_seg_lo are DECODER-rate. Scale by den/num or the window lands
+                 * ~1.5x off (half a field ahead at x3/2) and every strip underflows. */
+            const double L       = g_demod.tbc_L_exact * (double)g_up_den / (double)g_up_num;
+                const double ring_scale = (double)g_up_den / (double)g_up_num;
+                double v_abs         = (double)win_start + g_demod.tbc_vsync_off * ring_scale;
                 u64 cur_wr           = __atomic_load_n(&g_bb_wr, __ATOMIC_ACQUIRE);
-                double seg_floor     = (double)win_start + g_demod.tbc_last_seg_lo;
+                double seg_floor     = (double)win_start + g_demod.tbc_last_seg_lo * ring_scale;
                 if (seg_floor < (double)ep_start) seg_floor = (double)ep_start;
                 const int is_il_e = (g_demod.interlaced_score >= 2) ? 1 : 0;
                 field_odd = (is_il_e && g_demod.field_parity_valid)
@@ -3479,6 +3671,17 @@ int c_main(int argc, char **argv)
             s64 sz = sys_lseek((int)cfd, 0, SEEK_END);
             if (sz > 0) cmd_pos = (size_t)sz;
             sys_close((int)cfd);
+        }
+    }
+
+    /* Load per-unit demod calibration (V-polarity etc.); replayed at every fm_cvbs init */
+    {
+        s64 tfd = sys_open(PATH_TUNE_CONF, O_RDONLY, 0);
+        if (tfd >= 0) {
+            g_tune_len = (int)sys_read((int)tfd, g_tune_buf, sizeof(g_tune_buf) - 1);
+            if (g_tune_len < 0) g_tune_len = 0;
+            g_tune_buf[g_tune_len] = 0;
+            sys_close((int)tfd);
         }
     }
 
@@ -3886,11 +4089,23 @@ int c_main(int argc, char **argv)
                                 else if (h == 3) { __atomic_store_n(&g_hud_side, 1, __ATOMIC_RELAXED); __atomic_store_n(&g_hud_layout, 1, __ATOMIC_RELAXED); }
                             }
                         } else if (starts_with(line, "set-chroma-rot ")) {
-                            fm_cvbs_set_chroma_rot(&g_demod,
-                                parse_dec(line + 15) * 0.0174532925f);
+                            tune_apply_one(line);
+                            tune_conf_put_from_line(line);
                         } else if (starts_with(line, "set-chroma-lpf ")) {
-                            fm_cvbs_set_chroma_lpf(&g_demod,
-                                (float)parse_dec(line + 15));
+                            tune_apply_one(line);
+                            tune_conf_put_from_line(line);
+                        } else if (starts_with(line, "set-chroma-gain ")) {
+                            tune_apply_one(line);
+                            tune_conf_put_from_line(line);
+                        } else if (starts_with(line, "set-chroma-vsign ")) {
+                            tune_apply_one(line);
+                            tune_conf_put_from_line(line);
+                        } else if (starts_with(line, "set-fullfield ")) {
+                            tune_apply_one(line);
+                            tune_conf_put_from_line(line);
+                        } else if (starts_with(line, "set-auto-level ")) {
+                            tune_apply_one(line);
+                            tune_conf_put_from_line(line);
                         } else if (starts_with(line, "set-standard ")) {
                             g_std_override = parse_dec(line + 13);
                         } else if (starts_with(line, "set-vmode ")) {
@@ -4133,13 +4348,19 @@ int c_main(int argc, char **argv)
                 }
             } else if (s2_cmd(fd, CMD_IQ_FIELD_FM, probe_bytes, asel, 0u, (cur_vmode == 1) ? 2u : 32u,
                               &rsp, g_iq_buf, FM_FIELD_PAL_B, 3000) == 0 && rsp.len > 0u) {
-                u32 fb_fs = (cur_vmode == 1) ? 7680000u : 10240000u;
+                u32 fb_fs = 15360000u; /* probe chunks are upsampled like the live path */
                 if (!g_demod_inited || g_demod.sample_rate_hz != fb_fs) {
-                    fm_cvbs_init(&g_demod, fb_fs, cur_vmode != 1);
+                    demod_init_defaults(&g_demod, fb_fs, cur_vmode != 1);
                     g_demod_inited = 1;
                 }
                 u32 h0 = g_demod.hsync_count;
-                int tbc_ok = fm_cvbs_decode_field_tbc_i8(&g_demod, (const s8 *)g_iq_buf, rsp.len);
+                const s8 *pb_in = (const s8 *)g_iq_buf;
+                u32 pb_n = rsp.len;
+                if (g_up_num != g_up_den) {
+                    pb_n = up_baseband((const s8 *)g_iq_buf, rsp.len, g_up_iq);
+                    pb_in = (const s8 *)g_up_iq;
+                }
+                int tbc_ok = fm_cvbs_decode_field_tbc_i8(&g_demod, pb_in, pb_n);
                 u32 h_gain = g_demod.hsync_count - h0;
                 int cvbs_ok = (tbc_ok && h_gain >= 45u);
                 u32 pk_iq = (rsp.status >> 16) & 0xffffu;
