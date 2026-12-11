@@ -1121,18 +1121,22 @@ static const char *const AM_PAGE_NAMES[AM_NPAGE] = {
 static const int AM_PAGE0_ROWS[] = {
     R_SEARCH, R_SEARCH_BANDS, R_FREQ, -1
 };
+/* A5 cut: rows whose values are saved to analog.conf but never applied by
+ * anything (menu, daemon, bringup) or with no backend implementation are
+ * dead surface and are removed: PICTURE contrast/saturation/aspect/mirror/
+ * flip (no consumer), RADIO fine tune (no consumer), SYSTEM DVR cluster
+ * (display-only; no recorder backend in mod or daemon). */
 static const int AM_PAGE1_ROWS[] = {
-    R_BRIGHT, R_CONTRAST, R_SAT, R_ASPECT, R_MIRROR, R_FLIP, R_THEME,
+    R_BRIGHT, R_THEME,
     R_BACKGROUND, R_SCREENSAVER, R_SCREEN, R_PRESET_SLOT, R_PRESET_SAVE,
     R_PRESET_LOAD, R_RESET, -1
 };
 static const int AM_PAGE2_ROWS[] = {
-    R_ANTENNA, R_ROUTE, R_GAIN, R_STANDARD, R_FINE, R_WITHOUT,
+    R_ANTENNA, R_ROUTE, R_GAIN, R_STANDARD, R_WITHOUT,
     R_SIGNAL_READOUT, R_BANNER, R_SIGNAL_DETAILS, -1
 };
 static const int AM_PAGE3_ROWS[] = {
     R_MODE, R_STARTUP, R_BACK_DIGITAL, R_SOUNDS, R_DPAD, R_DEBUG,
-    R_DVR_SOURCE, R_DVR_QUALITY, R_DVR_LOG, R_DVR_RECORD, R_DVR_GALLERY,
     R_MODS, R_STATS, R_DIAG, R_SCREENSHOT, R_ABOUT, R_BACKEND, -1
 };
 
