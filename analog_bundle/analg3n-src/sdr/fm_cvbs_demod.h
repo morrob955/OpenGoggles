@@ -106,6 +106,7 @@ typedef struct {
     float    chroma_pll_s;
     float    chroma_inst_amp;
     float    porch_noise_amp;  /* IIR porch noise floor at fsc (mono-source reference) */
+    float    chroma_rot;       /* debug: chroma reference axis rotation, radians (0 = stock) */
     float    chroma_fsc_dphi;
     int      chroma_pll_init;
     int      chroma_active;
@@ -160,6 +161,7 @@ typedef struct {
 
 void fm_cvbs_init(fm_cvbs_demod_t *d, uint32_t sample_rate_hz, int enable_color);
 void fm_cvbs_set_standard(fm_cvbs_demod_t *d, cvbs_std_t std);
+void fm_cvbs_set_chroma_rot(fm_cvbs_demod_t *d, float rot_rad);
 void fm_cvbs_set_video_mode(fm_cvbs_demod_t *d, cvbs_vmode_t mode);
 void fm_cvbs_set_deinterlace(fm_cvbs_demod_t *d, cvbs_deint_t mode);
 void fm_cvbs_notify_discontinuity(fm_cvbs_demod_t *d);

@@ -77,7 +77,7 @@
 #define AM_THEME_DIR    AM_DIR "/themes"
 #define AM_DEFAULT_THEME "dji-dark"
 #define AM_DEFAULT_BG   "og_topo.jpg"
-#define AM_VERSION      "9.1"
+#define AM_VERSION      "1"
 
 /* Cascade geometry on 1920x1080 OLED */
 #define AM_EDGE_MGN  32

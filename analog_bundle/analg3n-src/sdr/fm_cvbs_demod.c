@@ -208,6 +208,12 @@ void fm_cvbs_init(fm_cvbs_demod_t *d, uint32_t sample_rate_hz, int enable_color)
     d->cur_line    =  0;
 }
 
+void fm_cvbs_set_chroma_rot(fm_cvbs_demod_t *d, float rot_rad)
+{
+    if (!d) return;
+    d->chroma_rot = rot_rad;
+}
+
 void fm_cvbs_set_standard(fm_cvbs_demod_t *d, cvbs_std_t std)
 {
     if (!d) return;
@@ -692,6 +698,13 @@ static void decode_scanline(fm_cvbs_demod_t *d)
                     /* Burst is at 180 deg (-U axis), so ref = -pll / |pll| */
                     ref_c = -d->chroma_pll_c * inv_p;
                     ref_s = -d->chroma_pll_s * inv_p;
+                    if (d->chroma_rot != 0.0f) {
+                        float cr = fs_cos_d((double)d->chroma_rot);
+                        float sr = fs_sin_d((double)d->chroma_rot);
+                        float tr_c = ref_c * cr - ref_s * sr;
+                        ref_s = ref_c * sr + ref_s * cr;
+                        ref_c = tr_c;
+                    }
                     chroma_sat = (pll_amp - 0.015f) / 0.024f;
                     if (chroma_sat > 1.0f) chroma_sat = 1.0f;
                     if (chroma_sat < 0.0f) chroma_sat = 0.0f;

@@ -247,9 +247,11 @@ names and recording paths moved:
 
 All bundled binaries were rebuilt from the modified tree with the documented commands
 (NDK r27 clang for the aarch64 engine and mods) and are verified by the installer at
-install time: `mod_analog_menu.so` md5 `2dc36c8ed5410feca560d615175df2a3` (116,776 B),
+install time: `mod_analog_menu.so` md5 `7e46440b2bc54f5ac012d716a8e3ca16` (116,776 B),
 `mod_sdr_view.so` md5 `c5324278788cd4607dfce742c228947c` (66,808 B), `s2_sdr_daemon`
-md5 `7fa88d6b524959f034d5902037f6d35e` (340,824 B), `odji_boot.sh` md5
+md5 `725258d9e89c89a98ce92e96d1a8e335` (346,000 B; adds the noise-referenced
+color killer gate to `fm_cvbs_demod.c` plus a gated live I/Q dump debug path),
+`odji_boot.sh` md5
 `9366ef7c1091470a92383231dbc674ce`.
 
 ## Original to this project (MIT, this repo)

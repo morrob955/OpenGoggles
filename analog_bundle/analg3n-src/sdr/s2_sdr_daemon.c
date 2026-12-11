@@ -692,6 +692,7 @@ static u8  g_iq_buf[ANALOG_IQ_BYTES]; /* I/Q or int8 FM baseband receive buffer 
 static s16 g_demod_iq[245760 * 2];    /* DC-centered de-interleaved I/Q for legacy path */
 static fm_cvbs_demod_t g_demod;
 static int g_demod_inited;
+static u32 g_iq_dump_req;            /* one-shot: dump live demod-input I/Q (debug) */
 static int g_aspect_16_9  = 0;        /* 0 = 4:3 native FPV (480x360), 1 = 16:9 widescreen (640x360) */
 static volatile int g_show_banner = 0; /* 0 = hide top debug bar (default), 1 = show top 16 px OSD bar */
 static volatile int g_hud_side    = 1; /* 0 = OFF, 1 = RIGHT (default), 2 = LEFT */
@@ -2744,6 +2745,22 @@ static void demod_worker_main(void)
             u64 wake_ts = __atomic_load_n(&g_bb_wake_ts_us, __ATOMIC_RELAXED);
             u64 t_dec0 = now_us();
             bb_ring_copy_out(win_start, g_slice_buf, win_len);
+            if (__atomic_load_n(&g_iq_dump_req, __ATOMIC_RELAXED)) {
+                __atomic_store_n(&g_iq_dump_req, 0u, __ATOMIC_RELAXED);
+                write_file_atomic(ODJI_DIR "/iqdump.tmp", ODJI_DIR "/iqdump.i8",
+                                  g_slice_buf, (size_t)win_len);
+                static char ibuf[64];
+                char *ip = ibuf;
+                ip = buf_str(ip, "fs=");
+                ip = buf_u64(ip, (u64)g_demod.sample_rate_hz);
+                ip = buf_str(ip, " win=");
+                ip = buf_u64(ip, (u64)win_len);
+                *ip = '\0';
+                write_file_atomic(ODJI_DIR "/iqdump.info.tmp", ODJI_DIR "/iqdump.info",
+                                  ibuf, (size_t)(ip - ibuf));
+                static const char dbg_wr[] = "[dbg] iqdump slice written\n";
+                sys_write(2, dbg_wr, sizeof(dbg_wr) - 1);
+            }
 
             u32 h_before = g_demod.hsync_count;
             u32 c_before = g_demod.color_lines_count;
@@ -3040,6 +3057,22 @@ static void demod_worker_main(void)
         bb_ring_copy_out(win_start, g_slice_buf, field_b);
 
         u32 h_before = g_demod.hsync_count;
+        if (__atomic_load_n(&g_iq_dump_req, __ATOMIC_RELAXED)) {
+            __atomic_store_n(&g_iq_dump_req, 0u, __ATOMIC_RELAXED);
+            write_file_atomic(ODJI_DIR "/iqdump.tmp", ODJI_DIR "/iqdump.i8",
+                              g_slice_buf, (size_t)field_b);
+            static char ibuf[64];
+            char *ip = ibuf;
+            ip = buf_str(ip, "fs=");
+            ip = buf_u64(ip, (u64)g_demod.sample_rate_hz);
+            ip = buf_str(ip, " field=");
+            ip = buf_u64(ip, (u64)field_b);
+            *ip = '\0';
+            write_file_atomic(ODJI_DIR "/iqdump.info.tmp", ODJI_DIR "/iqdump.info",
+                              ibuf, (size_t)(ip - ibuf));
+            static const char dbg_wr[] = "[dbg] iqdump field written\n";
+            sys_write(2, dbg_wr, sizeof(dbg_wr) - 1);
+        }
         u32 v_before = g_demod.vsync_count;
         u32 c_before = g_demod.color_lines_count;
         int tbc_ok   = fm_cvbs_decode_field_tbc_i8(&g_demod, (const s8 *)g_slice_buf, field_b);
@@ -3418,6 +3451,10 @@ int c_main(int argc, char **argv)
             test_frames = (u32)parse_dec(argv[++i]);
         } else if (streq(argv[i], "--ppm") && i + 1 < argc) {
             ppm_out = argv[++i];
+        } else if (streq(argv[i], "--dumpiq")) {
+            g_iq_dump_req = 1u;
+            static const char dbg_arm[] = "[dbg] dumpiq armed (cli)\n";
+            sys_write(2, dbg_arm, sizeof(dbg_arm) - 1);
         } else if (streq(argv[i], "--help") || streq(argv[i], "-h")) {
             out_str("Usage: s2_sdr_daemon [--daemon | --scan-once [common|all] | --analog <MHz> | --nf <hex>] [--ant 0|1] [--aspect 4:3|16:9] [--invert 0|1] [--frames N] [--ppm file]\n");
             return 0;
@@ -3889,6 +3926,10 @@ int c_main(int argc, char **argv)
                                 cp = buf_str(cp, "MHz.iq");
                                 write_file_atomic(ODJI_DIR "/capture.tmp", cpath, g_iq_buf, rsp.len);
                             }
+                        } else if (starts_with(line, "dumpiq")) {
+                            __atomic_store_n(&g_iq_dump_req, 1u, __ATOMIC_RELAXED);
+                            static const char dbg_arm[] = "[dbg] dumpiq armed\n";
+                            sys_write(2, dbg_arm, sizeof(dbg_arm) - 1);
                         }
                         if (!saved) break;
                         line = nl + 1;

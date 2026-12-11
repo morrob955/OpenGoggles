@@ -344,6 +344,72 @@ int main(int argc, char **argv)
 {
     const char *ppm_out = (argc > 1) ? argv[1] : NULL;
 
+    /* Offline replay: feed a raw capture file through every plausible input
+     * interpretation x chroma-ref rotation sweep, dump one PPM per combo. */
+    const char *off_iq = getenv("ODJI_OFFLINE_IQ");
+    if (off_iq) {
+        FILE *of = fopen(off_iq, "rb");
+        if (!of) { printf("offline: cannot open %s\n", off_iq); return 1; }
+        fseek(of, 0, SEEK_END);
+        long osz = ftell(of);
+        fseek(of, 0, SEEK_SET);
+        int8_t *obuf = malloc((size_t)osz);
+        if (!obuf || fread(obuf, 1, (size_t)osz, of) != (size_t)osz) {
+            printf("offline: read fail\n");
+            return 1;
+        }
+        fclose(of);
+        uint32_t ofs = getenv("ODJI_OFF_FS") ? (uint32_t)atoi(getenv("ODJI_OFF_FS")) : 10240000u;
+        float rotlist[16];
+        int nrot = 0;
+        const char *rots = getenv("ODJI_CHROMA_ROT");
+        if (rots) {
+            char tmp[160];
+            strncpy(tmp, rots, sizeof tmp - 1);
+            tmp[sizeof tmp - 1] = 0;
+            char *tok = strtok(tmp, ",");
+            while (tok && nrot < 16) {
+                rotlist[nrot++] = (float)atof(tok) * 0.0174532925f;
+                tok = strtok(NULL, ",");
+            }
+        }
+        if (nrot == 0) { rotlist[0] = 0.0f; nrot = 1; }
+        static const char *kn[4] = { "phase", "iq8", "bb8", "iq16" };
+        for (int ki = 0; ki < 4; ki++) {
+            for (int ri = 0; ri < nrot; ri++) {
+                fm_cvbs_demod_t d;
+                fm_cvbs_init(&d, ofs, 1);
+                fm_cvbs_set_chroma_rot(&d, rotlist[ri]);
+                int fields = 0;
+                /* count is complex-sample count, not bytes: i8 IQ = 2 B/sample,
+                 * i16 IQ = 4 B/sample, phase/bb = 1 B/sample */
+                if (ki == 0) fields = fm_cvbs_process_phase_i8(&d, obuf, (uint32_t)osz);
+                else if (ki == 1) fields = fm_cvbs_process_i8(&d, obuf, (uint32_t)osz / 2u);
+                else if (ki == 2) fields = fm_cvbs_process_bb_i8(&d, obuf, (uint32_t)osz);
+                else fields = fm_cvbs_process_i16(&d, (const int16_t *)obuf, (uint32_t)osz / 4u);
+                int deg = (int)(rotlist[ri] * 57.29578f + (rotlist[ri] < 0.0f ? -0.5f : 0.5f));
+                char path[160];
+                snprintf(path, sizeof path, "odji_off_%s_r%d.ppm", kn[ki], deg);
+                FILE *pf = fopen(path, "wb");
+                if (pf) {
+                    fprintf(pf, "P6\n%d %d\n255\n", CVBS_OUT_W, d.out_h);
+                    for (int yy = 0; yy < d.out_h; yy++) {
+                        for (int xx = 0; xx < CVBS_OUT_W; xx++) {
+                            uint32_t px = d.fb[yy * CVBS_OUT_W + xx];
+                            fputc((px >> 16) & 0xff, pf);
+                            fputc((px >> 8) & 0xff, pf);
+                            fputc(px & 0xff, pf);
+                        }
+                    }
+                    fclose(pf);
+                }
+                printf("offline %s rot=%d: fields=%d out_h=%d -> %s\n",
+                       kn[ki], deg, fields, d.out_h, path);
+            }
+        }
+        return 0;
+    }
+
     static uint32_t ref_img[640 * 240];
     static uint32_t out_25db[640 * 240];
     static uint32_t out_10db[640 * 240];

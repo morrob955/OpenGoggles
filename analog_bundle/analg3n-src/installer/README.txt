@@ -1,5 +1,5 @@
 ========================================================================
-  OpenGoggles — DJI Goggles 3 Analog FPV & QoL Suite Installer (v9.1)
+  OpenGoggles — DJI Goggles 3 Analog FPV & QoL Suite Installer (v1)
   Based on AnalG3N (https://codeberg.org/yi5/AnalG3N, GPL-3.0-or-later)
   AnalG3N based on OpenDJI (https://github.com/LAP87/OpenDJI, MIT License)
   License      : GPL-3.0-or-later
@@ -62,7 +62,7 @@ WHAT HAPPENS AUTOMATICALLY:
   4. Runs a /vendor write pre-flight check (never leaves /vendor mounted rw).
   5. Creates a verified backup of /vendor/lib64/gps.default.so (locally in
      backups/ and on-device).
-  6. Installs the v9.1 stack into /vendor/odji/ (0 /system writes), runs a
+  6. Installs the v1 stack into /vendor/odji/ (0 /system writes), runs a
      live dlopen() + HMI pre-flight check BEFORE patching gps.default.so,
      verifies all MD5s + SELinux labels, and launches the UI live.
 
@@ -91,7 +91,7 @@ IN-GOGGLES USAGE (no PC required):
   - Return to DJI O4 : Select any DJI aircraft, short-press BACK in live Analog
                        view, or reboot the goggles.
 
-PERFORMANCE (v9.1 Reworked Low-Latency Pipeline on DJI Goggles 3):
+PERFORMANCE (v1 Reworked Low-Latency Pipeline on DJI Goggles 3):
   - Rolling Half-Field Beam-Racing TBC (zero-queue 1 MiB USB3 ring, 32x8 KiB
     Sparrow2 M7 TX ring, zero-wait warm DMA header, cross-process futex wakeup,
     3-core AArch64 NEON dirty-band OLED blit — no stale field FIFO queuing!).
@@ -110,7 +110,7 @@ MAINTENANCE, REINSTALL & EMERGENCY RECOVERY:
         Automatically falls back to option [3] if uninstall.sh is missing/fails.
 
     [2] Reinstall / Repair (./install.sh --reinstall)
-        Rewrites all v9.1 files, permissions, SELinux labels, and boot hook,
+        Rewrites all v1 files, permissions, SELinux labels, and boot hook,
         clears stale crash-guard/DISABLED files, and can repair a damaged
         gps.default.so from stock backup.
 
