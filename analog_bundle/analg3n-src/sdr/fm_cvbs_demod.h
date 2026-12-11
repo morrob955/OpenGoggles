@@ -107,6 +107,13 @@ typedef struct {
     float    chroma_inst_amp;
     float    porch_noise_amp;  /* IIR porch noise floor at fsc (mono-source reference) */
     float    chroma_rot;       /* debug: chroma reference axis rotation, radians (0 = stock) */
+    /* 4th-order Butterworth chroma LPF (2 biquad sections, Q = 0.5412 / 1.3066):
+     * suppresses luma->chroma leakage (luma HF around fsc folding into U/V).
+     * fc <= 0 bypasses (keeps the legacy 7-tap boxcar only). */
+    float    clpf_fc_mhz;
+    float    clpf_a1[2], clpf_a2[2], clpf_b[2][3];
+    float    clpf_x[2][2][2];  /* [section][ch][x1,x2] */
+    float    clpf_y[2][2][2];  /* [section][ch][y1,y2] */
     float    chroma_fsc_dphi;
     int      chroma_pll_init;
     int      chroma_active;
@@ -162,6 +169,7 @@ typedef struct {
 void fm_cvbs_init(fm_cvbs_demod_t *d, uint32_t sample_rate_hz, int enable_color);
 void fm_cvbs_set_standard(fm_cvbs_demod_t *d, cvbs_std_t std);
 void fm_cvbs_set_chroma_rot(fm_cvbs_demod_t *d, float rot_rad);
+void fm_cvbs_set_chroma_lpf(fm_cvbs_demod_t *d, float fc_mhz);
 void fm_cvbs_set_video_mode(fm_cvbs_demod_t *d, cvbs_vmode_t mode);
 void fm_cvbs_set_deinterlace(fm_cvbs_demod_t *d, cvbs_deint_t mode);
 void fm_cvbs_notify_discontinuity(fm_cvbs_demod_t *d);

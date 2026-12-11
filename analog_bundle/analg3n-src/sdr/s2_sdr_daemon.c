@@ -3875,6 +3875,12 @@ int c_main(int argc, char **argv)
                                 else if (h == 2) { __atomic_store_n(&g_hud_side, 2, __ATOMIC_RELAXED); __atomic_store_n(&g_hud_layout, 1, __ATOMIC_RELAXED); }
                                 else if (h == 3) { __atomic_store_n(&g_hud_side, 1, __ATOMIC_RELAXED); __atomic_store_n(&g_hud_layout, 1, __ATOMIC_RELAXED); }
                             }
+                        } else if (starts_with(line, "set-chroma-rot ")) {
+                            fm_cvbs_set_chroma_rot(&g_demod,
+                                parse_dec(line + 15) * 0.0174532925f);
+                        } else if (starts_with(line, "set-chroma-lpf ")) {
+                            fm_cvbs_set_chroma_lpf(&g_demod,
+                                (float)parse_dec(line + 15));
                         } else if (starts_with(line, "set-standard ")) {
                             g_std_override = parse_dec(line + 13);
                         } else if (starts_with(line, "set-vmode ")) {

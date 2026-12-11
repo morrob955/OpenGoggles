@@ -146,6 +146,7 @@ static int16_t *synthesize_ntsc_fm_iq(const uint32_t *ref_img, uint32_t fs,
                                       float dev_hz, int fading, uint32_t *out_count)
 {
     const int mono_burst = (getenv("ODJI_MONO") != NULL);
+    const int leak_hf    = (getenv("ODJI_SYNTH_LEAK") != NULL);
     const double line_dur = 1.0 / 15734.2657;
     const double fsc      = 3579545.45;
     const int lines_per_field = 262;
@@ -205,6 +206,10 @@ static int16_t *synthesize_ntsc_fm_iq(const uint32_t *ref_img, uint32_t fs,
                         double ph_c = TWO_PI * fsc * t_abs;
                         double chroma = U * cos(ph_c) - V * sin(ph_c);
                         cvbs = 0.286 + 0.714 * (Y + chroma);
+                        /* Luma HF stressor: fine detail at 2.0 MHz folds into U/V
+                         * at |f - fsc| = 1.58 MHz, i.e. just above the I/Q band
+                         * (the luma->chroma leakage a chroma LPF must kill). */
+                        if (leak_hf) cvbs += 0.12 * cos(TWO_PI * 2.0e6 * t_abs);
                     }
                 }
 
@@ -343,6 +348,54 @@ static double now_ms(void)
 int main(int argc, char **argv)
 {
     const char *ppm_out = (argc > 1) ? argv[1] : NULL;
+
+    /* Luma-leak probe: mid-gray scene (zero true chroma) + ODJI_SYNTH_LEAK HF
+     * stressor; report mean U/V cast with the chroma LPF off vs on. */
+    if (getenv("ODJI_LEAKPROBE")) {
+        static uint32_t ref[240 * 640];
+        for (int i = 0; i < 240 * 640; i++) ref[i] = 0xff808080u;
+        uint32_t ns = 0;
+        int16_t *iq = synthesize_ntsc_fm_iq(ref, 15360000u, 4, 30.0f, 0.0f,
+                                            4000000.0f, 0, &ns);
+        if (!iq) { printf("leakprobe: synth fail\n"); return 1; }
+        for (int vi = 0; vi < 2; vi++) {
+            const float fc = vi ? 1.5f : 0.0f;
+            fm_cvbs_demod_t d;
+            fm_cvbs_init(&d, 15360000u, 1);
+            fm_cvbs_set_chroma_lpf(&d, fc);
+            fm_cvbs_process_i16(&d, iq, ns);
+            double sr = 0, sg = 0, sb = 0;
+            int cnt = 0;
+            for (int yy = 40; yy < 200; yy++) {
+                for (int xx = 0; xx < 640; xx++) {
+                    uint32_t p = d.fb[yy * 640 + xx];
+                    sr += (double)((p >> 16) & 0xff);
+                    sg += (double)((p >> 8) & 0xff);
+                    sb += (double)(p & 0xff);
+                    cnt++;
+                }
+            }
+            printf("leakprobe fc=%.1f meanR=%.1f meanG=%.1f meanB=%.1f  R-G=%.2f B-G=%.2f\n",
+                   fc, sr / cnt, sg / cnt, sb / cnt, (sr - sg) / cnt, (sb - sg) / cnt);
+            char path[128];
+            snprintf(path, sizeof path, "odji_leak_fc%d.ppm", vi);
+            FILE *pf = fopen(path, "wb");
+            if (pf) {
+                fprintf(pf, "P6\n%d %d\n255\n", CVBS_OUT_W, d.out_h);
+                for (int yy = 0; yy < d.out_h; yy++) {
+                    for (int xx = 0; xx < CVBS_OUT_W; xx++) {
+                        uint32_t px = d.fb[yy * CVBS_OUT_W + xx];
+                        fputc((px >> 16) & 0xff, pf);
+                        fputc((px >> 8) & 0xff, pf);
+                        fputc(px & 0xff, pf);
+                    }
+                }
+                fclose(pf);
+            }
+        }
+        free(iq);
+        return 0;
+    }
 
     /* Offline replay: feed a raw capture file through every plausible input
      * interpretation x chroma-ref rotation sweep, dump one PPM per combo. */

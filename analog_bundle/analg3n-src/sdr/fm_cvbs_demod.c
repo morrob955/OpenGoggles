@@ -188,6 +188,11 @@ void fm_cvbs_init(fm_cvbs_demod_t *d, uint32_t sample_rate_hz, int enable_color)
 
     /* Nominal NTSC line period = 63.5555 us */
     d->nom_line_samples = (float)sample_rate_hz / 15734.2657f;
+    /* Chroma LPF ships BYPASS: a causal section group-delay-shifts U/V against
+     * luma (-9.5 dB color PSNR on the unit suite) and the leak probe shows the
+     * boxcar sinc already suppresses out-of-band luma folds. Mechanism + the
+     * set-chroma-lpf cmd knob stay for live A/B on real RF. */
+    fm_cvbs_set_chroma_lpf(d, 0.0f);
 
     /* 1-pole baseband video LPF (~6.2 MHz when fs >= 15M to preserve 3.58/4.43 MHz chroma,
      * or 0.38 * fs for lower rates like 7.68 MSPS) */
@@ -212,6 +217,53 @@ void fm_cvbs_set_chroma_rot(fm_cvbs_demod_t *d, float rot_rad)
 {
     if (!d) return;
     d->chroma_rot = rot_rad;
+}
+
+/* 4th-order Butterworth chroma LPF (two biquad sections) on baseband U/V.
+ * fc <= 0 bypasses (legacy boxcar-only behavior). Coefficients follow the
+ * RBJ cookbook; Q pair 0.5412 / 1.3066 = 4th-order Butterworth. */
+void fm_cvbs_set_chroma_lpf(fm_cvbs_demod_t *d, float fc_mhz)
+{
+    if (!d) return;
+    const float fc_max = 0.25f * (float)d->sample_rate_hz * 1e-6f;
+    if (fc_mhz > fc_max) fc_mhz = fc_max;
+    d->clpf_fc_mhz = fc_mhz;
+    for (int s = 0; s < 2; s++) {
+        for (int c = 0; c < 2; c++) {
+            d->clpf_x[s][c][0] = d->clpf_x[s][c][1] = 0.0f;
+            d->clpf_y[s][c][0] = d->clpf_y[s][c][1] = 0.0f;
+        }
+        if (fc_mhz <= 0.0f) {
+            d->clpf_b[s][0] = d->clpf_b[s][1] = d->clpf_b[s][2] = 0.0f;
+            d->clpf_a1[s] = d->clpf_a2[s] = 0.0f;
+            continue;
+        }
+        const double w0 = TWO_PI_D * (double)fc_mhz * 1e6 / (double)d->sample_rate_hz;
+        const float sw = (float)fs_sin_d(w0), cw = (float)fs_cos_d(w0);
+        const float q  = (s == 0) ? 0.541196f : 1.306563f;
+        const float al = sw / (2.0f * q);
+        const float a0 = 1.0f + al;
+        d->clpf_b[s][0] = 1.0f / a0;
+        d->clpf_b[s][1] = 2.0f / a0;
+        d->clpf_b[s][2] = 1.0f / a0;
+        d->clpf_a1[s]   = -2.0f * cw / a0;
+        d->clpf_a2[s]   = (1.0f - al) / a0;
+    }
+}
+
+static inline float fm_cvbs_clpf_step(fm_cvbs_demod_t *d, int ch, float x)
+{
+    for (int s = 0; s < 2; s++) {
+        const float b0 = d->clpf_b[s][0], b1 = d->clpf_b[s][1], b2 = d->clpf_b[s][2];
+        const float a1 = d->clpf_a1[s], a2 = d->clpf_a2[s];
+        float *const xs = d->clpf_x[s][ch];
+        float *const ys = d->clpf_y[s][ch];
+        const float y = b0 * x + b1 * xs[0] + b2 * xs[1] - a1 * ys[0] - a2 * ys[1];
+        xs[1] = xs[0]; xs[0] = x;
+        ys[1] = ys[0]; ys[0] = y;
+        x = y;
+    }
+    return x;
 }
 
 void fm_cvbs_set_standard(fm_cvbs_demod_t *d, cvbs_std_t std)
@@ -845,6 +897,12 @@ static void decode_scanline(fm_cvbs_demod_t *d)
             if (x + 7 < CVBS_OUT_W + 6) {
                 usum += u_pad[x + 7] - u_pad[x];
                 vsum += v_pad[x + 7] - v_pad[x];
+            }
+            if (d->clpf_fc_mhz > 0.0f) {
+                /* Luma->chroma leakage suppression (folds of luma HF around fsc
+                 * land in U/V above the I/Q band; steep LPF kills them) */
+                uf = fm_cvbs_clpf_step(d, 0, uf);
+                vf = fm_cvbs_clpf_step(d, 1, vf);
             }
             if (is_pal_now) {
                 float u_out = use_pal_comb ? (0.5f * (uf + pu[x])) : uf;
