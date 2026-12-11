@@ -335,6 +335,19 @@ cmd_setup() {
         stage_idx=$((stage_idx + 1))
         part="${spec%%:*}"
         img="${spec#*:}"
+        # 2026-12-10 unit fix: prefer the za530_pro stage dir for Sparrow2 core
+        # images. This unit's top-level ap.img (265792 B, md5 fbb8d7ea) is a
+        # different variant than the hook/OMC gate require (stock omc_init
+        # 0000a625 @ slot 0x898); the proven-working bring-up (bringup_on.sh,
+        # boots 512/514, build 38460) forces za530_pro (ap.img 317344 B,
+        # md5 a55db1cc). bootarea.img + /cali nvram are intentionally left
+        # untouched (za530_pro has no bootarea; nvram is unit calibration data).
+        case "$img" in
+            /vendor/modem_firmware/sparrow2/*)
+                _za="/vendor/modem_firmware/sparrow2/za530_pro/${img##*/}"
+                [ -f "$_za" ] && img="$_za"
+                ;;
+        esac
         pct=$((34 + stage_idx * 3))
         popup_set "SETUP" "$pct" "SETTING UP ANALOG RF..." "STAGING VOLATILE FIRMWARE ($stage_idx/12)"
         out="$(DIE_PROBE_ALLOW_SEND=1 "$DIE_PROBE" "$lk_node" fbflash "$part" "$img" 2>&1)"
