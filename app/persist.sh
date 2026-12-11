@@ -101,10 +101,18 @@ touch /cache/upgrade_test/persist_proof_ok
     OFF=$(wc -c < "$ODJI/analog.cmd" 2>/dev/null)
     OFF=${OFF:-0}
     WPIDF="$ODJI/ondemand-watch.pid"
-    if [ -f "$WPIDF" ] && kill -0 "$(cat "$WPIDF" 2>/dev/null)" 2>/dev/null; then
-      exit 0
+    if [ -f "$WPIDF" ]; then
+      OLD=$(cat "$WPIDF" 2>/dev/null)
+      case "$OLD" in
+        "${B}:"*)
+          OLDPID=${OLD#*:}
+          if [ -n "$OLDPID" ] && kill -0 "$OLDPID" 2>/dev/null; then
+            exit 0
+          fi
+          ;;
+      esac
     fi
-    echo $$ > "$WPIDF"
+    echo "${B}:$$" > "$WPIDF"
     echo "ondemand_watch_boot_${B}_off_${OFF}" >> /cache/upgrade_test/persist.log
     while :; do
       sleep 1

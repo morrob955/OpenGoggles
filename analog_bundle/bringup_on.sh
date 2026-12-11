@@ -433,11 +433,20 @@ FW=$(getprop ro.build.version.incremental)
 [ -f "$VB/bootarea.img" ] || fail "$VB/bootarea.img missing"
 [ -d "$PROF" ] || fail "$PROF stage dir missing"
 
-if [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null; then
-  log "already running (pid $(cat "$PIDF" 2>/dev/null)); skip"
-  exit 0
+BOOT_IDX=$(getprop persist.sys.boot_index)
+if [ -f "$PIDF" ]; then
+  OLD=$(cat "$PIDF" 2>/dev/null)
+  case "$OLD" in
+    "${BOOT_IDX}:"*)
+      OLDPID=${OLD#*:}
+      if [ -n "$OLDPID" ] && kill -0 "$OLDPID" 2>/dev/null; then
+        log "already running (pid $OLDPID); skip"
+        exit 0
+      fi
+      ;;
+  esac
 fi
-echo $$ > "$PIDF"
+echo "${BOOT_IDX}:$$" > "$PIDF"
 
 log "=== bring-up start (boot $(getprop persist.sys.boot_index), build $(getprop ro.build.version.incremental), enforce $(getenforce)) ==="
 
