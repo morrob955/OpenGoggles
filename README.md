@@ -133,11 +133,12 @@ but is not reliable on this firmware yet; full-field ships as the stable choice.
 ## Credits
 
 **From [AnalG3N](https://codeberg.org/yi5/AnalG3N) (GPL-3.0-or-later).** The shipped
-analog stack — persistent-root mechanism, boot hook, SDR daemon lineage, cascade
-menu and installer — is based on AnalG3N. The OpenGoggles layer on top (branding,
-wallpapers, channel memory across reboots, boot auto-launch, queue-replay and
-wallpaper-cleanup fixes) is our work on that base. Full provenance, patch notes and
-per-file licenses: **`THIRD-PARTY.md`**.
+analog stack — SDR daemon lineage, on-device bring-up, cascade menu and installer —
+is based on AnalG3N. The persistent-root mechanism (the `gps.default.so` boot patch
+and the self-rearming `upgrade_test` trigger) and the OpenGoggles layer on top
+(branding, wallpapers, channel memory across reboots, boot auto-launch, queue-replay
+and wallpaper-cleanup fixes) are our own original work. Full provenance, patch notes
+and per-file licenses: **`THIRD-PARTY.md`**.
 
 **From [OpenDJI](https://github.com/lap87/OpenDJI) by LAP87 (MIT).** AnalG3N itself
 builds on OpenDJI's Sparrow2 SDR stack and on-device UI mod framework; every

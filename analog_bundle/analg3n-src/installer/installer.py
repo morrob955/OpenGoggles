@@ -51,6 +51,9 @@ EXPECTED_DEVICE = "e3t_zv902"
 VERIFIED_DJI_BUILDS = {"10.00.67.17"}       # 01.00.1600 (live-verified)
 VERIFIED_INCREMENTALS = {"38460", "32055"}  # 01.00.1600 / 01.00.1400
 VERIFIED_AP_IMG_MD5 = "249906dccd4c0ed89625fafa3d93d1a0"
+# Second verified ap.img revision seen on a live-verified unit at build 38460
+# (analog stack running in production on it; version+incremental matched).
+VERIFIED_AP_IMG_MD5_ALT = "a55db1ccf6da3f57ec245cc937342bc3"
 VERIFIED_EW_GLS_MD5 = "6f9dbbb92ca4dc56c1e877283b8c3190"
 
 # DUML constants (byte-identical to OpenDJI tools/root/adb_enable.py)
@@ -678,7 +681,7 @@ def check_device_compatibility(adb: Adb, skip_fw_check: bool, assume_yes: bool) 
     fw_exact = (
         dji_ver in VERIFIED_DJI_BUILDS
         and inc in VERIFIED_INCREMENTALS
-        and (not ap_hash or ap_hash == VERIFIED_AP_IMG_MD5)
+        and (not ap_hash or ap_hash in (VERIFIED_AP_IMG_MD5, VERIFIED_AP_IMG_MD5_ALT))
         and (not ew_hash or ew_hash == VERIFIED_EW_GLS_MD5)
     )
     if fw_exact:

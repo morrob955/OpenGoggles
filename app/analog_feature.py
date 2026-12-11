@@ -178,6 +178,10 @@ def _run_installer(adb, extra_args, log, timeout=900):
     adb_dir = os.path.dirname(adb)
     if adb_dir:
         env["PATH"] = adb_dir + os.pathsep + env.get("PATH", "")
+    # The installer prints spinner glyphs; force UTF-8 on its side so the pipe
+    # decodes cleanly instead of filling the GUI log with U+FFFD.
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
     py = sys.executable or "python3"
     cmd = [py, "-u", _installer_path(), "--yes"] + list(extra_args)
     log("running: %s" % " ".join(cmd))
