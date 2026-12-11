@@ -559,6 +559,7 @@ static int (*g_repush)(void) = NULL;
 static int (*g_push_sync)(void (*)(void *), void *) = NULL;
 static int (*g_push_flip)(void (*)(uint32_t *, int, void *), void *) = NULL;
 static void (*g_set_sdr_pre_push)(void (*)(void)) = NULL;
+static void (*g_set_analog_present)(int) = NULL;
 static void (*g_notify_analog_present)(uint64_t, int, int, int) = NULL;
 static uint32_t *(*g_get_active_surf)(void) = NULL;
 static uint32_t *g_last_blit_surf = NULL;
@@ -1493,6 +1494,7 @@ static void *sv_worker_main(void *arg)
     g_push_sync = (int (*)(void (*)(void *), void *))dlsym(RTLD_DEFAULT, "odji_display_hook_push_sync");
     g_push_flip = (int (*)(void (*)(uint32_t *, int, void *), void *))dlsym(RTLD_DEFAULT, "odji_display_hook_push_flip");
     g_set_sdr_pre_push = (void (*)(void (*)(void)))dlsym(RTLD_DEFAULT, "odji_display_hook_set_sdr_pre_push");
+    g_set_analog_present = (void (*)(int))dlsym(RTLD_DEFAULT, "odji_display_hook_set_analog_present");
     g_notify_analog_present = (void (*)(uint64_t, int, int, int))dlsym(RTLD_DEFAULT, "odji_display_hook_notify_analog_present");
     g_get_active_surf = (uint32_t *(*)(void))dlsym(RTLD_DEFAULT, "odji_display_hook_get_active_surface");
     if (g_set_sdr_pre_push) {
@@ -1565,6 +1567,7 @@ static void *sv_worker_main(void *arg)
                 __atomic_store_n(&g_fb_valid, 0, __ATOMIC_RELEASE);
                 __atomic_store_n(&g_fb_has_menu, 0, __ATOMIC_RELEASE);
                 __atomic_store_n(&g_fb_direct_live, 0, __ATOMIC_RELEASE);
+                if (g_set_analog_present) g_set_analog_present(0);
                 if (g_notify_analog_present) g_notify_analog_present(0ULL, 0, 0, 0);
                 sv_restore_video_bg();
                 video_active = 0;
@@ -1609,6 +1612,7 @@ static void *sv_worker_main(void *arg)
                 __atomic_store_n(&g_fb_valid, 0, __ATOMIC_RELEASE);
                 __atomic_store_n(&g_fb_has_menu, 0, __ATOMIC_RELEASE);
                 __atomic_store_n(&g_fb_direct_live, 0, __ATOMIC_RELEASE);
+                if (g_set_analog_present) g_set_analog_present(0);
                 if (g_notify_analog_present) g_notify_analog_present(0ULL, 0, 0, 0);
                 sv_restore_video_bg();
                 video_active = 0;
@@ -1673,6 +1677,7 @@ static void *sv_worker_main(void *arg)
                      * forcing all 360 rows, preventing feedback cascades completely! */
                     __atomic_store_n(&g_fb_has_menu, 0, __ATOMIC_RELEASE);
                     __atomic_store_n(&g_fb_direct_live, 1, __ATOMIC_RELEASE);
+                    if (g_set_analog_present) g_set_analog_present(1);
                     sv_direct_ctx_t dctx;
                     dctx.src_px = src_px;
                     dctx.dirty_y0 = dirty_y0;
@@ -1755,6 +1760,7 @@ static void *sv_worker_main(void *arg)
                     __atomic_store_n(&g_fb_front, back, __ATOMIC_RELEASE);
                     __atomic_store_n(&g_fb_has_menu, menu_drawn, __ATOMIC_RELEASE);
                     __atomic_store_n(&g_fb_direct_live, menu_drawn ? 0 : 1, __ATOMIC_RELEASE);
+                    if (g_set_analog_present) g_set_analog_present(1);
                     __atomic_store_n(&g_fb_valid, 1, __ATOMIC_RELEASE);
 
                     /* Choose DMA-BUF copy span */
@@ -1825,6 +1831,7 @@ static void *sv_worker_main(void *arg)
             __atomic_store_n(&g_fb_valid, 0, __ATOMIC_RELEASE);
             __atomic_store_n(&g_fb_has_menu, 0, __ATOMIC_RELEASE);
             __atomic_store_n(&g_fb_direct_live, 0, __ATOMIC_RELEASE);
+            if (g_set_analog_present) g_set_analog_present(0);
             if (g_notify_analog_present) g_notify_analog_present(0ULL, 0, 0, 0);
             sv_restore_video_bg();
             sv_unmap_shm();
@@ -1854,6 +1861,7 @@ static void *sv_worker_main(void *arg)
     __atomic_store_n(&g_fb_valid, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_fb_has_menu, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_fb_direct_live, 0, __ATOMIC_RELEASE);
+    if (g_set_analog_present) g_set_analog_present(0);
     __atomic_store_n(&g_popup_ready, 0, __ATOMIC_RELEASE);
     if (g_notify_analog_present) g_notify_analog_present(0ULL, 0, 0, 0);
     sv_par_shutdown();

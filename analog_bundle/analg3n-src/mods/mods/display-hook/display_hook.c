@@ -325,6 +325,17 @@ int dh_forward(dh_push_fn real, void *h, int plane, void *buf,
     return real(h, plane, buf);
 }
 
+/* Set by mod_sdr_view: 1 while analog video or a composited menu frame is live. */
+static volatile int g_analog_present_hook = 0;
+/* Last surface the view thread page-flipped with analog/composited content (push_flip).
+ * g_last_buf is NOT usable here: UI pushes overwrite it with the stock UI buffer. */
+static void *g_analog_last = NULL;
+__attribute__((visibility("default")))
+void odji_display_hook_set_analog_present(int on)
+{
+    __atomic_store_n(&g_analog_present_hook, on ? 1 : 0, __ATOMIC_RELEASE);
+}
+
 __attribute__((visibility("default")))
 int duss_hal_display_push_frame(void *display_handle, int plane_id,
                                 void *frame_buf)
@@ -343,8 +354,14 @@ int duss_hal_display_push_frame(void *display_handle, int plane_id,
     }
     if (g_pre_push) g_pre_push();
     if (g_sdr_pre_push) g_sdr_pre_push();
+    /* While live analog (or a composited menu frame) is presenting, the stock UI's own
+     * push would present its OTHER double-buffer surface (stale digital content) at UI
+     * rate -> visible analog/digital interleave flicker. Present the analog surface. */
+    void *present_buf = frame_buf;
+    if (__atomic_load_n(&g_analog_present_hook, __ATOMIC_ACQUIRE) && g_analog_last)
+        present_buf = g_analog_last;
     dh_mirror_capture_locked(DH_FLAG_LIVE_PUSH);
-    int rc = dh_forward(g_real, display_handle, plane_id, frame_buf, &g_pushes);
+    int rc = dh_forward(g_real, display_handle, plane_id, present_buf, &g_pushes);
     pthread_mutex_unlock(&g_push_mtx);
     if (g_real && rc == 0) odji_health_frame();
     return rc;
@@ -422,6 +439,7 @@ int odji_display_hook_push_flip(void (*blit_cb)(uint32_t *dst_surf, int is_backb
     if (blit_cb) blit_cb(dst_va, is_back, ctx);
     if (is_back) {
         g_last_buf = push_buf;
+        g_analog_last = push_buf;
         g_active_surf = dst_idx;
         __atomic_store_n(&g_active_vaddr, dst_va, __ATOMIC_RELEASE);
     }
