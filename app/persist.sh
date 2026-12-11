@@ -39,6 +39,20 @@ touch /cache/upgrade_test/persist_proof_ok
   kill $(pidof dji_glasses) 2>/dev/null
   i=0; while pidof dji_glasses >/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
   pidof dji_glasses >/dev/null && { kill -9 $(pidof dji_glasses); sleep 1; }
+  # Respect analog.conf: only auto-open the menu on boot if no conf exists yet
+  # (fresh install) or startup=1 (REMEMBER) with mode=1 (ANALOG).
+  WANT_ANALOG=1
+  if [ -f "$ODJI/analog.conf" ]; then
+    ST=0; MD=0
+    while IFS='=' read -r k v; do
+      case "$k" in
+        startup) ST="$v" ;;
+        mode)    MD="$v" ;;
+      esac
+    done < "$ODJI/analog.conf"
+    [ "$ST" = "1" ] && [ "$MD" = "1" ] || WANT_ANALOG=0
+  fi
+  [ "$WANT_ANALOG" = "1" ] || rm -f "$ODJI/analog-on"
   # Env assignments BEFORE setsid: toybox setsid execs its first arg as the
   # program, so a trailing VAR=value would be exec'd as a filename.
   ODJI_MODS_DIR=$ODJI/mods LD_PRELOAD=$ODJI/libodji_loader.so:$ODJI/mods/mod_display_hook.so:$ODJI/mods/mod_input_guard.so setsid /system/bin/dji_glasses -g -f >> $ODJI/odji-ui.log 2>&1 < /dev/null &
@@ -47,8 +61,8 @@ touch /cache/upgrade_test/persist_proof_ok
     echo "mod_ui_failed_boot_${BOOT} fallback stock" >> /cache/upgrade_test/persist.log
     setsid /system/bin/dji_glasses -g -f >> /cache/upgrade_test/stock-ui.log 2>&1 < /dev/null &
   else
-    touch $ODJI/analog-on
-    echo "mod_ui_up_boot_${BOOT}" >> /cache/upgrade_test/persist.log
+    [ "$WANT_ANALOG" = "1" ] && touch "$ODJI/analog-on"
+    echo "mod_ui_up_boot_${BOOT}_analog_${WANT_ANALOG}" >> /cache/upgrade_test/persist.log
   fi
 ) &
 

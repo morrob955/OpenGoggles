@@ -281,6 +281,23 @@ fi
 log "POST ping OK: $(tr '\n' ' ' < "$ODJI/ping_post.txt")"
 
 # ---------- phase 9: daemon restart + tune (mirrors go_analog.sh 4+6) ----------
+# Respect analog.conf: only enter analog mode and open the menu if no conf
+# exists yet (fresh install) or startup=1 (REMEMBER) with mode=1 (ANALOG).
+# When startup=0 (ALWAYS DIGITAL) or mode=0, keep the daemon ready in digital
+# mode so it does not hijack an active digital (O4/O3) link or pop open the menu.
+want_analog() {
+  conf="$ODJI/analog.conf"
+  [ -f "$conf" ] || return 0
+  st=0; md=0
+  while IFS='=' read -r k v; do
+    case "$k" in
+      startup) st="$v" ;;
+      mode)    md="$v" ;;
+    esac
+  done < "$conf"
+  [ "$st" = "1" ] && [ "$md" = "1" ]
+}
+
 if [ -x "$DAEMON" ]; then
   pkill -x s2_sdr_daemon 2>/dev/null
   i=0
@@ -292,23 +309,39 @@ if [ -x "$DAEMON" ]; then
   touch "$ODJI/analog.cmd"
   setsid "$DAEMON" --daemon > "$ODJI/sdr-daemon.log" 2>&1 < /dev/null &
   sleep 3
-  {
-    printf 'set-amask 0x04\n'
-    printf 'set-mode analog band D ch 7 freq 5584\n'
-    printf 'set-nosig 1\n'
-  } >> "$ODJI/analog.cmd"
-  sleep 3
-  echo 'set-demod radio' >> "$ODJI/analog.cmd"; sleep 1
-  for c in "set-presend 1" "set-sleep 0" "set-window 30" "set-workers 2" "set-gate 0"; do
-    echo "$c" >> "$ODJI/analog.cmd"
-    sleep 1
-  done
-  echo 'set-amask 0x04' >> "$ODJI/analog.cmd"
-  log "daemon restarted + tuned (ANT2 D7 5584)"
+  if want_analog; then
+    {
+      printf 'set-amask 0x04\n'
+      printf 'set-mode analog band D ch 7 freq 5584\n'
+      printf 'set-nosig 1\n'
+    } >> "$ODJI/analog.cmd"
+    sleep 3
+    echo 'set-demod radio' >> "$ODJI/analog.cmd"; sleep 1
+    for c in "set-presend 1" "set-sleep 0" "set-window 30" "set-workers 2" "set-gate 0"; do
+      echo "$c" >> "$ODJI/analog.cmd"
+      sleep 1
+    done
+    echo 'set-amask 0x04' >> "$ODJI/analog.cmd"
+    touch "$ODJI/analog-on" 2>/dev/null
+    log "daemon restarted + tuned (ANT2 D7 5584)"
+  else
+    {
+      printf 'set-amask 0x04\n'
+      printf 'set-nosig 1\n'
+      printf 'set-demod radio\n'
+      printf 'set-presend 1\n'
+      printf 'set-sleep 0\n'
+      printf 'set-window 30\n'
+      printf 'set-workers 2\n'
+      printf 'set-gate 0\n'
+      printf 'set-mode digital\n'
+    } >> "$ODJI/analog.cmd"
+    rm -f "$ODJI/analog-on" 2>/dev/null
+    log "daemon restarted in digital mode (respecting analog.conf)"
+  fi
 else
   log "warn: $DAEMON missing; hook is up but no daemon/tune (PC go_analog.sh for full stack)"
 fi
-touch "$ODJI/analog-on" 2>/dev/null
 rm -f "$PIDF"
 log "=== bring-up OK ==="
 exit 0
